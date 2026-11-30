@@ -27,7 +27,17 @@ export default async function DocumentPage({ params }: { params: Promise<{ id: s
     return (
       <>
         <PageHeader title={`Review: ${doc.original_filename}`} subtitle={`Uploaded by ${doc.uploaded_by_name ?? "—"} on ${formatDateTime(doc.created_at)}`}
-          actions={<a href={`/api/documents/${doc.id}/file`} target="_blank" rel="noreferrer" className={buttonClass.secondary}>Open original</a>} />
+          actions={
+            <>
+              <a href={`/api/documents/${doc.id}/file`} target="_blank" rel="noreferrer" className={buttonClass.secondary}>Open original</a>
+              {doc.status === "ready_for_review" && (
+                <ActionButton method="POST" url={`/api/documents/${doc.id}/process`} variant="secondary"
+                  confirm="Read this document again? The details below will be replaced by a fresh reading.">Read again</ActionButton>
+              )}
+              <ActionButton method="DELETE" url={`/api/documents/${doc.id}`} variant="danger" body={{ reason: "Removed before filing" }}
+                confirm="Delete this upload? The file is removed; the audit log keeps a record. You can upload it again afterwards.">Delete</ActionButton>
+            </>
+          } />
         <Card>
           {doc.status === "processing" ? (
             <div className="space-y-3 text-sm text-ink-2">
@@ -37,8 +47,9 @@ export default async function DocumentPage({ params }: { params: Promise<{ id: s
           ) : (
             <>
               {doc.status === "failed" && (
-                <div className="mb-4">
-                  <ActionButton method="POST" url={`/api/documents/${doc.id}/process`}>Try reading it again</ActionButton>
+                <div className="mb-4 flex flex-wrap items-center gap-3">
+                  <ActionButton method="POST" url={`/api/documents/${doc.id}/process`} variant="primary">Try reading it again</ActionButton>
+                  <span className="text-sm text-ink-2">Use this after a setup problem (like a missing API key) has been fixed.</span>
                 </div>
               )}
               <ReviewPanel review={review} donePath="/admin/documents?view=review" />
