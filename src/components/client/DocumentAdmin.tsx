@@ -16,6 +16,9 @@ export function ReviewPanel({ review, donePath }: { review: DocumentReview; done
   const router = useRouter();
   return (
     <ReviewForm
+      // The form copies the review into its state once; a fresh reading
+      // ("Try reading it again") must start a new form, not keep stale values.
+      key={`${review.status}:${review.extraction?.extracted_at ?? ""}`}
       review={review}
       selectedMemberId={review.member_id}
       onSaved={() => { router.push(donePath); router.refresh(); }}
