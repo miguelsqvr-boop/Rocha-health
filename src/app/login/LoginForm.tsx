@@ -21,7 +21,7 @@ export function LoginForm({ next }: { next: string }) {
     if (mode === "password") {
       const { error } = await supabase.auth.signInWithPassword({ email, password });
       setBusy(false);
-      if (error) return setStatus({ ok: false, text: "Email or password is incorrect." });
+      if (error) return setStatus({ ok: false, text: signInErrorText(error) });
       router.push(next);
       router.refresh();
     } else {
@@ -55,4 +55,22 @@ export function LoginForm({ next }: { next: string }) {
       {status && <p role="status" className={status.ok ? "text-sm text-good-ink" : "text-sm text-critical-ink"}>{status.text}</p>}
     </form>
   );
+}
+
+// Supabase returns a code for each failure; showing "wrong password" for all of
+// them hid unconfirmed accounts, rate limits and a misconfigured project.
+function signInErrorText(error: { code?: string; status?: number; message: string }): string {
+  switch (error.code) {
+    case "invalid_credentials":
+      return "Email or password is incorrect.";
+    case "email_not_confirmed":
+      return "This account hasn't been confirmed yet. Ask the family admin to confirm it in Supabase, or use an email link instead.";
+    case "over_request_rate_limit":
+    case "over_email_send_rate_limit":
+      return "Too many attempts. Wait a few minutes and try again.";
+    case "user_banned":
+      return "This account is blocked. Ask the family admin.";
+  }
+  if (!error.status || error.status >= 500) return "Couldn't reach the sign-in service. Check your connection and try again.";
+  return `Sign-in failed: ${error.message}`;
 }
