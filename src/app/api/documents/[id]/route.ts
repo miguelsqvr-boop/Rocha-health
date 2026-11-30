@@ -20,5 +20,6 @@ export const DELETE = route({ mutates: true }, async ({ supabase }, request: Req
   const { data: storagePath, error } = await supabase.rpc("delete_document", { p_document_id: id, p_reason: body.reason ?? null });
   throwIfDbError(error);
   await supabase.storage.from(BUCKET).remove([storagePath as string]);
-  return json({ ok: true });
+  // The document's page no longer exists: send the browser back to the list.
+  return json({ ok: true, redirectTo: "/admin/documents" });
 });
