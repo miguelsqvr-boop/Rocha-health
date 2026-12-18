@@ -197,7 +197,19 @@ export function ReviewForm({ review, selectedMemberId, onSaved, onCancelled }: P
             )}
             <button type="button" className={buttonClass.secondary} onClick={cancel}>Cancel</button>
           </div>
-          {!suggested && candidates.length > 1 && (
+          {!selected && !suggested && candidates.length > 1 && (
+            <div className="mt-3">
+              <p className="mb-2 text-sm font-medium text-ink">Who is this document for?</p>
+              <div className="flex flex-wrap gap-2">
+                {candidates.map((c) => (
+                  <button key={c.id} type="button" className={buttonClass.secondary} onClick={() => { setMemberId(c.id); setAcknowledged(false); }}>
+                    {c.display_name}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+          {(selected || suggested) && candidates.length > 1 && (
             <label className="mt-3 flex items-center gap-2 text-sm text-ink">
               Someone else:
               <select value={memberId ?? ""} onChange={(e) => { setMemberId(e.target.value || null); setAcknowledged(false); }} className={`${inputClass} w-auto`}>
@@ -300,17 +312,22 @@ export function ReviewForm({ review, selectedMemberId, onSaved, onCancelled }: P
         </div>
       )}
 
-      {error && <p role="alert" className="text-sm text-critical-ink">{error}</p>}
-      <div className="flex flex-wrap gap-2">
-        <button
-          type="button"
-          disabled={saving || !memberId || Boolean(dateProblem) || (status !== "match" && !acknowledged)}
-          className={buttonClass.primary}
-          onClick={() => memberId && save(memberId, status !== "match")}
-        >
-          {saving ? "Saving…" : "Save & Organize"}
-        </button>
-        {status === "match" && <button type="button" className={buttonClass.secondary} onClick={cancel}>Remove upload</button>}
+      {/* Kept in view above the phone's tab bar: a long report has dozens of results above it. */}
+      <div className="sticky bottom-[calc(4rem+env(safe-area-inset-bottom))] z-30 -mx-2 space-y-2 rounded-xl border border-border bg-surface/95 p-2 backdrop-blur lg:bottom-2">
+        {error && <p role="alert" className="text-sm text-critical-ink">{error}</p>}
+        {!error && !memberId && <p className="text-sm text-ink-2">Choose who this document is for above, then save.</p>}
+        {!error && memberId && status !== "match" && !acknowledged && <p className="text-sm text-ink-2">Tick the confirmation above to save it for {selected?.display_name}.</p>}
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            disabled={saving || !memberId || Boolean(dateProblem) || (status !== "match" && !acknowledged)}
+            className={buttonClass.primary}
+            onClick={() => memberId && save(memberId, status !== "match")}
+          >
+            {saving ? "Saving…" : "Save & Organize"}
+          </button>
+          {status === "match" && <button type="button" className={buttonClass.secondary} onClick={cancel}>Remove upload</button>}
+        </div>
       </div>
     </div>
   );
