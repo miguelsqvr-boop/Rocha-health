@@ -33,6 +33,24 @@ describe("compareNames", () => {
   it("rejects the same first name with a different surname", () => {
     expect(compareNames("Miguel Santos", "Miguel Vieira da Rocha")).toBe("none");
   });
+
+  it("accepts Portuguese diminutives as short forms", () => {
+    expect(compareNames("Graça Rocha", "Gracinha")).toBe("partial");
+    expect(compareNames("Gracinha Rocha", "Graça Rocha")).toBe("partial");
+    expect(compareNames("Rita Silva", "Ritinha")).toBe("partial");
+    expect(compareNames("João Rocha", "Joãozinho")).toBe("partial");
+    expect(compareNames("Paulo Rocha", "Paulinho")).toBe("partial");
+    expect(compareNames("Rita Silva", "Rosinha")).toBe("none");
+  });
+
+  it("accepts a name printed without the first given name", () => {
+    expect(compareNames("Graça Vieira Rocha Silva", "Maria da Graça Vieira Rocha Silva")).toBe("full");
+    expect(compareNames("Graça Silva", "Maria da Graça Vieira Rocha Silva")).toBe("partial");
+    // Out of order, or a name the profile doesn't have, is someone else.
+    expect(compareNames("Silva Graça Rocha", "Maria da Graça Vieira Rocha Silva")).toBe("none");
+    expect(compareNames("Graça Vieira Santos", "Maria da Graça Vieira Rocha Silva")).toBe("none");
+    expect(compareNames("Rocha", "Miguel Vieira da Rocha")).toBe("none");
+  });
 });
 
 describe("assessIdentity", () => {

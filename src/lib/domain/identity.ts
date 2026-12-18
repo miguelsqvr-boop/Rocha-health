@@ -46,11 +46,31 @@ function firstNamesAgree(a: string, b: string): "exact" | "short" | "initial" | 
   if (shorter.length === 1 && longer.startsWith(shorter)) return "initial";
   // "Santi" / "Santiago", "Gui" / "Guilherme", "Ben" / "Benjamim".
   if (shorter.length >= 3 && longer.startsWith(shorter)) return "short";
+  // Portuguese diminutives: "Gracinha" / "Graça", "Ritinha" / "Rita",
+  // "Joãozinho" / "João", "Paulinho" / "Paulo".
+  const stemA = diminutiveStem(a);
+  if (stemA.length >= 3 && stemA === diminutiveStem(b)) return "short";
   return null;
+}
+
+function diminutiveStem(name: string): string {
+  const base = name.replace(/(zinh[oa]|inh[oa])$/, "");
+  return base === name ? name.replace(/[aeo]$/, "") : base;
 }
 
 function significant(tokens: string[]): string[] {
   return tokens.filter((t) => !NAME_PARTICLES.has(t));
+}
+
+/** The printed names all appear in the profile name, in the same order, starting after its first name. */
+function isLaterPartOf(doc: string[], profile: string[]): boolean {
+  let at = 1;
+  for (const token of doc) {
+    while (at < profile.length && profile[at] !== token) at += 1;
+    if (at >= profile.length) return false;
+    at += 1;
+  }
+  return true;
 }
 
 /** How well a printed name agrees with one profile name. */
@@ -60,6 +80,10 @@ export function compareNames(printed: string, profileName: string): NameAgreemen
   if (doc.length === 0 || profile.length === 0) return "unknown";
 
   const first = firstNamesAgree(doc[0], profile[0]);
+  // Labs often leave out a first given name ("Graça Rocha Silva" for "Maria
+  // da Graça Rocha Silva"). A given name plus surnames, all from the profile
+  // in the same order, still agree; three or more names count as the full name.
+  if (!first && doc.length >= 2 && isLaterPartOf(doc, profile)) return doc.length >= 3 ? "full" : "partial";
   if (!first) return "none";
 
   const docSurnames = doc.slice(1);
