@@ -46,7 +46,16 @@ function firstNamesAgree(a: string, b: string): "exact" | "short" | "initial" | 
   if (shorter.length === 1 && longer.startsWith(shorter)) return "initial";
   // "Santi" / "Santiago", "Gui" / "Guilherme", "Ben" / "Benjamim".
   if (shorter.length >= 3 && longer.startsWith(shorter)) return "short";
+  // Portuguese diminutives: "Gracinha" / "Graça", "Ritinha" / "Rita",
+  // "Joãozinho" / "João", "Paulinho" / "Paulo".
+  const stemA = diminutiveStem(a);
+  if (stemA.length >= 3 && stemA === diminutiveStem(b)) return "short";
   return null;
+}
+
+function diminutiveStem(name: string): string {
+  const base = name.replace(/(zinh[oa]|inh[oa])$/, "");
+  return base === name ? name.replace(/[aeo]$/, "") : base;
 }
 
 function significant(tokens: string[]): string[] {

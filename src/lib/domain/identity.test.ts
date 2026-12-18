@@ -34,6 +34,15 @@ describe("compareNames", () => {
     expect(compareNames("Miguel Santos", "Miguel Vieira da Rocha")).toBe("none");
   });
 
+  it("accepts Portuguese diminutives as short forms", () => {
+    expect(compareNames("Graça Rocha", "Gracinha")).toBe("partial");
+    expect(compareNames("Gracinha Rocha", "Graça Rocha")).toBe("partial");
+    expect(compareNames("Rita Silva", "Ritinha")).toBe("partial");
+    expect(compareNames("João Rocha", "Joãozinho")).toBe("partial");
+    expect(compareNames("Paulo Rocha", "Paulinho")).toBe("partial");
+    expect(compareNames("Rita Silva", "Rosinha")).toBe("none");
+  });
+
   it("accepts a name printed without the first given name", () => {
     expect(compareNames("Graça Vieira Rocha Silva", "Maria da Graça Vieira Rocha Silva")).toBe("full");
     expect(compareNames("Graça Silva", "Maria da Graça Vieira Rocha Silva")).toBe("partial");
