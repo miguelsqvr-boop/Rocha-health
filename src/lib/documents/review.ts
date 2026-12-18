@@ -60,4 +60,26 @@ export interface DocumentReview {
   extraction: StoredExtraction | null;
   identity: IdentityAssessment | null;
   candidates: ReviewCandidate[];
+  /** Another document the viewer can read that holds the same report. */
+  duplicate?: DuplicateNotice | null;
+}
+
+export interface DuplicateNotice {
+  id: string;
+  /** same_results: same date, person and results. same_details: same date, person, type, provider and title. */
+  strength: "same_results" | "same_details";
+  status: string;
+  label: string;
+  original_filename: string;
+  uploaded_at: string;
+  message: string;
+  /** Link to the other document, when the viewer has a page for it. */
+  href: string | null;
+}
+
+/** What processing returns when the upload was the same report as an earlier one and was removed. */
+export interface DiscardedDuplicate {
+  discarded: true;
+  duplicate: DuplicateNotice;
+  message: string;
 }
