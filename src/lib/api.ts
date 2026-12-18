@@ -85,7 +85,8 @@ export async function readJson<T>(request: Request, parse: (value: unknown) => T
   }
   try {
     return parse(body);
-  } catch {
+  } catch (error) {
+    if (error instanceof ApiError) throw error;
     throw new ApiError(400, "Invalid request.");
   }
 }

@@ -2,7 +2,7 @@ import { z } from "zod";
 import { ApiError, json, readJson, route, throwIfDbError } from "@/lib/api";
 import { categoryLabels } from "@/lib/data/queries";
 import { buildFilingPath, categoryForType, DOCUMENT_TYPE_CODES } from "@/lib/domain/taxonomy";
-import { DoctorInput, RequestedExamInput } from "@/lib/documents/inputs";
+import { DoctorInput, MAX_REFERENCE_TEXT, MAX_UNIT, MAX_VALUE_TEXT, RequestedExamInput } from "@/lib/documents/inputs";
 import { linkExamResults } from "@/lib/documents/exam-results";
 import { isFutureDate } from "@/lib/validation";
 
@@ -12,11 +12,11 @@ const ResultInput = z.object({
   analyte_name: z.string().trim().min(1).max(200),
   biomarker_id: z.string().uuid().nullable(),
   value_numeric: z.number().finite().nullable(),
-  value_text: z.string().max(200).nullable(),
-  unit: z.string().max(40).nullable(),
+  value_text: z.string().max(MAX_VALUE_TEXT).nullable(),
+  unit: z.string().max(MAX_UNIT).nullable(),
   reference_low: z.number().finite().nullable(),
   reference_high: z.number().finite().nullable(),
-  reference_text: z.string().max(200).nullable(),
+  reference_text: z.string().max(MAX_REFERENCE_TEXT).nullable(),
   flag: z.enum(["low", "normal", "high", "abnormal"]).nullable(),
   confidence: z.enum(["high", "needs_review"]),
   result_date: isoDate.nullable(),
@@ -45,7 +45,7 @@ export const maxDuration = 60;
  */
 export const POST = route({ mutates: true }, async ({ supabase }, request: Request, { params }: { params: Promise<{ id: string }> }) => {
   const { id } = await params;
-  const input = await readJson(request, (v) => ConfirmInput.parse(v));
+  const input = await readJson(request, parseConfirm);
   // Records are dated by the document itself, never by when it was uploaded.
   if (!input.documentDate) throw new ApiError(400, "Enter the date printed on the document before saving.");
   if (isFutureDate(input.documentDate)) throw new ApiError(400, "The document's date can't be in the future.");
@@ -79,4 +79,41 @@ export const POST = route({ mutates: true }, async ({ supabase }, request: Reque
 async function requestExamIds(supabase: Parameters<typeof linkExamResults>[0], documentId: string): Promise<string[]> {
   const { data } = await supabase.from("requested_exams").select("id").eq("source_document_id", documentId);
   return (data ?? []).map((e) => e.id);
+}
+
+const FIELD_NAMES: Record<string, string> = {
+  analyte_name: "test name",
+  value_numeric: "value",
+  value_text: "value",
+  unit: "unit",
+  reference_low: "reference range",
+  reference_high: "reference range",
+  reference_text: "reference range",
+  result_date: "date",
+  documentDate: "date",
+  documentType: "type",
+  title: "title",
+  provider: "laboratory / provider",
+  doctorName: "doctor",
+  specialty: "specialty",
+  requestedExams: "requested exams",
+};
+
+/** Parse the body, saying which result or field is wrong instead of "Invalid request". */
+function parseConfirm(value: unknown) {
+  const parsed = ConfirmInput.safeParse(value);
+  if (parsed.success) return parsed.data;
+  const issue = parsed.error.issues[0];
+  const [section, index, field] = issue.path;
+  if (section === "results" && typeof index === "number") {
+    const rows = (value as { results?: { analyte_name?: unknown }[] }).results;
+    const name = typeof rows?.[index]?.analyte_name === "string" && rows[index].analyte_name ? `"${rows[index].analyte_name}"` : `number ${index + 1}`;
+    const problem = field === undefined
+      ? "has no value. Enter its value or remove it"
+      : issue.code === "too_big"
+        ? `has a ${FIELD_NAMES[String(field)] ?? String(field)} that is too long. Shorten it`
+        : `has an invalid ${FIELD_NAMES[String(field)] ?? String(field)}. Correct it`;
+    throw new ApiError(400, `Result ${name} ${problem}, then save again.`);
+  }
+  throw new ApiError(400, `Please check the ${FIELD_NAMES[String(section)] ?? "details"} and save again.`);
 }

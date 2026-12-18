@@ -14,3 +14,9 @@ export const DoctorInput = {
   doctorName: z.string().trim().max(120).nullable().optional(),
   specialty: z.enum(SPECIALTY_CODES as [string, ...string[]]).nullable().optional(),
 };
+
+// Longest values kept for one result. Labs print risk tables and comments as
+// reference ranges, so these are generous; the reading is cut to fit them.
+export const MAX_VALUE_TEXT = 1000;
+export const MAX_UNIT = 60;
+export const MAX_REFERENCE_TEXT = 2000;

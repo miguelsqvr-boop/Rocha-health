@@ -1,10 +1,11 @@
 import { z } from "zod";
 import { ApiError, json, readJson, route, throwIfDbError } from "@/lib/api";
+import { MAX_UNIT, MAX_VALUE_TEXT } from "@/lib/documents/inputs";
 
 const Correction = z.object({
   value_numeric: z.number().finite().nullable(),
-  value_text: z.string().max(200).nullable(),
-  unit: z.string().max(40).nullable(),
+  value_text: z.string().max(MAX_VALUE_TEXT).nullable(),
+  unit: z.string().max(MAX_UNIT).nullable(),
   reference_low: z.number().finite().nullable(),
   reference_high: z.number().finite().nullable(),
   flag: z.enum(["low", "normal", "high", "abnormal"]).nullable(),

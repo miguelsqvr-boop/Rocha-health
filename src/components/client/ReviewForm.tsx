@@ -65,6 +65,10 @@ export function ReviewForm({ review, selectedMemberId, onSaved, onCancelled }: P
 
   async function save(targetId: string, acknowledge: boolean) {
     if (dateProblem) return setError(dateProblem);
+    const empty = results.filter((r) => r.value_numeric === null && !(r.value_text ?? "").trim());
+    if (empty.length > 0) {
+      return setError(`${empty.map((r) => r.biomarker_name ?? r.analyte_name).join(", ")}: no value. Enter ${empty.length === 1 ? "it" : "them"} or press Remove, then save.`);
+    }
     setSaving(true);
     setError(null);
     const result = await callApi<{ linked?: { exam_name: string }[] }>("POST", `/api/documents/${review.id}/confirm`, {
@@ -98,6 +102,18 @@ export function ReviewForm({ review, selectedMemberId, onSaved, onCancelled }: P
     onCancelled?.();
   }
 
+  async function discardDuplicate() {
+    const duplicate = review.duplicate;
+    if (!duplicate || !window.confirm("Discard this copy? The other document is kept.")) return;
+    setSaving(true);
+    const result = await callApi("DELETE", `/api/documents/${review.id}`, {
+      reason: `Duplicate of ${duplicate.label} (${duplicate.original_filename}, uploaded ${formatDate(duplicate.uploaded_at)})`.slice(0, 500),
+    });
+    setSaving(false);
+    if (!result.ok) return setError(result.data.error ?? "The copy could not be removed.");
+    onCancelled?.();
+  }
+
   function updateResult(index: number, patch: Partial<ReviewResult>) {
     setResults((rows) => rows.map((row, i) => (i === index ? { ...row, ...patch } : row)));
   }
@@ -107,6 +123,25 @@ export function ReviewForm({ review, selectedMemberId, onSaved, onCancelled }: P
 
   return (
     <div className="space-y-5">
+      {review.duplicate && (
+        <div role="alert" className="rounded-xl border-2 border-warning bg-warning/10 p-4 text-sm text-ink">
+          <p className="font-semibold">
+            <span aria-hidden>⧉ </span>
+            {review.duplicate.strength === "same_results" ? "This is a copy of a document already uploaded" : "This looks like a copy of a document already uploaded"}
+          </p>
+          <p className="mt-1 text-ink-2">
+            {review.duplicate.message}{" "}
+            {review.duplicate.strength === "same_results"
+              ? "Same date, same person and the same results."
+              : "Same date, person, type, provider and title."}
+          </p>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <button type="button" disabled={saving} className={buttonClass.primary} onClick={discardDuplicate}>Discard this copy</button>
+            {review.duplicate.href && <a href={review.duplicate.href} className={buttonClass.secondary}>Open the other one</a>}
+          </div>
+        </div>
+      )}
+
       {/* Identity */}
       {review.status === "failed" && (
         <div className="rounded-xl border border-warning bg-warning/10 p-4 text-sm text-ink">

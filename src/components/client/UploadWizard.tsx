@@ -2,7 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useRef, useState } from "react";
-import type { DocumentReview } from "@/lib/documents/review";
+import type { DiscardedDuplicate, DocumentReview } from "@/lib/documents/review";
 import { documentTypeInfo } from "@/lib/domain/taxonomy";
 import { formatDate } from "@/lib/format";
 import {
@@ -24,6 +24,7 @@ type Item =
   | { key: string; file: File; state: "error"; error: string; documentId?: string }
   | { key: string; file: File; state: "review"; documentId: string; review: DocumentReview }
   | { key: string; file: File; state: "saved"; documentId: string; summary: string }
+  | { key: string; file: File; state: "duplicate"; message: string; href: string | null }
   | { key: string; file: File; state: "removed" };
 
 
@@ -83,9 +84,15 @@ export function UploadWizard({ members, allowAuto, lockedMemberId, manualReviewP
       return update(item.key, { key: item.key, file: item.file, state: "error", error: "The file could not be sent. Check your connection and try again." });
     }
     update(item.key, { key: item.key, file: item.file, state: "reading", documentId });
-    const processed = await callApi<DocumentReview>("POST", `/api/documents/${documentId}/process`);
+    const processed = await callApi<DocumentReview | DiscardedDuplicate>("POST", `/api/documents/${documentId}/process`);
     if (!processed.ok) {
       return update(item.key, { key: item.key, file: item.file, state: "error", documentId, error: processed.data.error ?? "Processing failed." });
+    }
+    // The same report as one uploaded before, saved as a different file: the
+    // server removed this copy.
+    if ("discarded" in processed.data) {
+      const { message, duplicate } = processed.data;
+      return update(item.key, { key: item.key, file: item.file, state: "duplicate", message, href: duplicate.href });
     }
     update(item.key, { key: item.key, file: item.file, state: "review", documentId, review: processed.data });
   }
@@ -208,6 +215,16 @@ function ItemHeader({ item, members, manualReviewPath, open, onToggle }: { item:
         <span className="text-ink">{name}</span>
         <span className="ml-auto text-critical-ink">{item.error}</span>
         {item.documentId && manualReviewPath && <a className="text-accent" href={`${manualReviewPath}${item.documentId}`}>Enter details manually</a>}
+      </div>
+    );
+  }
+  if (item.state === "duplicate") {
+    return (
+      <div className="flex flex-wrap items-center gap-3 text-sm">
+        <span className="text-ink-2" aria-hidden>⧉</span>
+        <span className="min-w-0 text-ink">{item.message}</span>
+        {item.href && <a className="text-accent" href={item.href}>Open it</a>}
+        <span className="ml-auto text-ink-2">{name}</span>
       </div>
     );
   }
