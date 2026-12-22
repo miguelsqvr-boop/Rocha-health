@@ -37,8 +37,9 @@ export interface DuplicateCandidate extends DuplicateSnapshot {
  * the same report, safe to discard automatically.
  * same_details: no results to compare, but the same date, type, provider and
  * title: very likely a copy; a person decides.
+ * same_document: Claude compared the two files and found one document.
  */
-export type DuplicateStrength = "same_results" | "same_details";
+export type DuplicateStrength = "same_results" | "same_details" | "same_document";
 
 export interface DuplicateMatch<C extends DuplicateCandidate = DuplicateCandidate> {
   candidate: C;
@@ -116,6 +117,73 @@ export function duplicateStrength(doc: DuplicateSnapshot, other: DuplicateSnapsh
     return "same_details";
   }
   return null;
+}
+
+/** Two readings of one document can pick different dates: the exam's, the report's or the printout's. */
+export const MAX_DAYS_APART = 45;
+
+/**
+ * Without results that settle it, whether two documents are worth comparing
+ * file against file: nothing says they are different people, the dates are
+ * equal, close or missing, and the type agrees (or, on the same date, the
+ * title or provider). With results, only when those agree but the dates don't.
+ */
+export function mayBeCopy(doc: DuplicateSnapshot, other: DuplicateSnapshot): boolean {
+  const sameDate = Boolean(doc.document_date) && doc.document_date === other.document_date;
+  if (doc.document_date && other.document_date) {
+    const days = Math.abs(Date.parse(doc.document_date) - Date.parse(other.document_date)) / 86_400_000;
+    if (days > MAX_DAYS_APART) return false;
+  }
+  if (differentPeople(doc.patient_name, other.patient_name)) return false;
+  if (resultKeys(doc.results).length >= MIN_RESULTS || resultKeys(other.results).length >= MIN_RESULTS) {
+    return !sameDate && resultAgreement(doc.results, other.results) >= MIN_AGREEMENT;
+  }
+  const same = (a: string | null, b: string | null) => plain(a) !== "" && plain(a) === plain(b);
+  return same(doc.document_type, other.document_type) || (sameDate && (same(doc.title, other.title) || same(doc.provider, other.provider)));
+}
+
+/**
+ * Of two copies, whether the one just read is the one to remove: a filed
+ * document always stays, and of two waiting ones the first read stays. Both
+ * uploads of one batch come to the same answer, so exactly one goes.
+ */
+export function justReadGoes(doc: { id: string; readAt: string }, other: { id: string; status: string; readAt: string | null }): boolean {
+  if (other.status === "filed" || !other.readAt) return true;
+  return other.readAt < doc.readAt || (other.readAt === doc.readAt && other.id < doc.id);
+}
+
+export interface FiledCandidate extends DuplicateCandidate {
+  /** Exams whose result this document is. */
+  links: number;
+  /** For an exam request: its exams already booked or done. */
+  progress: number;
+}
+
+export interface CopyVerdict {
+  /** Safe to delete without looking; otherwise a person should check. */
+  certain: boolean;
+  reason: string;
+}
+
+/**
+ * Groups of documents that repeat one another, and the one to keep: filed
+ * before waiting, then the one with most recorded about it, then the oldest.
+ */
+export function groupCopies<D extends FiledCandidate>(
+  docs: D[], compare: (keep: D, copy: D) => CopyVerdict | null,
+): { keep: D; copies: ({ doc: D } & CopyVerdict)[] }[] {
+  const best = [...docs].sort((a, b) =>
+    Number(b.status === "filed") - Number(a.status === "filed") ||
+    b.progress - a.progress || b.links - a.links || b.results.length - a.results.length ||
+    a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id));
+  const groups: { keep: D; copies: ({ doc: D } & CopyVerdict)[] }[] = [];
+  for (const doc of best) {
+    const found = groups.map((group) => ({ group, verdict: compare(group.keep, doc) })).filter((f) => f.verdict !== null);
+    const match = found.find((f) => f.verdict!.certain) ?? found[0];
+    if (match) match.group.copies.push({ doc, ...match.verdict! });
+    else groups.push({ keep: doc, copies: [] });
+  }
+  return groups.filter((g) => g.copies.length > 0);
 }
 
 /**

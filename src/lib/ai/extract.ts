@@ -85,6 +85,24 @@ ${catalogue}`;
 
 export class ExtractionError extends Error {}
 
+/** A file as Claude reads it: a PDF or photo as it is, a Word file as its text and tables. */
+export async function documentSource(bytes: Uint8Array, mimeType: string) {
+  if (mimeType === DOCX_MIME) {
+    const text = await wordDocumentText(bytes).catch((error: unknown) => {
+      throw new ExtractionError(
+        error instanceof WordDocumentError ? error.message : "This Word file could not be opened. Is it a valid .docx file?",
+      );
+    });
+    if (text.replace(/\s/g, "").length < 20) {
+      throw new ExtractionError("This Word file has no readable text (it may only contain a scanned image). Save it as PDF and upload that instead.");
+    }
+    return { type: "document", source: { type: "text", media_type: "text/plain", data: text } } as const;
+  }
+  const data = Buffer.from(bytes).toString("base64");
+  if (mimeType === "application/pdf") return { type: "document", source: { type: "base64", media_type: "application/pdf", data } } as const;
+  return { type: "image", source: { type: "base64", media_type: mimeType as "image/jpeg" | "image/png" | "image/webp" | "image/gif", data } } as const;
+}
+
 /**
  * Extracts identity, classification and results from one document. The file
  * is sent to the Claude API for this request only; nothing is stored there.
@@ -100,30 +118,7 @@ export async function extractDocument(input: {
     throw new ExtractionError("Document reading isn't set up yet (the Anthropic API key is missing).");
   }
   const client = new Anthropic();
-  let source;
-  if (input.mimeType === DOCX_MIME) {
-    // Word files go in as their text and tables.
-    const text = await wordDocumentText(input.bytes).catch((error: unknown) => {
-      throw new ExtractionError(
-        error instanceof WordDocumentError ? error.message : "This Word file could not be opened. Is it a valid .docx file?",
-      );
-    });
-    if (text.replace(/\s/g, "").length < 20) {
-      throw new ExtractionError("This Word file has no readable text (it may only contain a scanned image). Save it as PDF and upload that instead.");
-    }
-    source = { type: "document", source: { type: "text", media_type: "text/plain", data: text } } as const;
-  } else if (input.mimeType === "application/pdf") {
-    source = { type: "document", source: { type: "base64", media_type: "application/pdf", data: Buffer.from(input.bytes).toString("base64") } } as const;
-  } else {
-    source = {
-      type: "image",
-      source: {
-        type: "base64",
-        media_type: input.mimeType as "image/jpeg" | "image/png" | "image/webp" | "image/gif",
-        data: Buffer.from(input.bytes).toString("base64"),
-      },
-    } as const;
-  }
+  const source = await documentSource(input.bytes, input.mimeType);
 
   const started = Date.now();
   let message;

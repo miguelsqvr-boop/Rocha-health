@@ -58,7 +58,7 @@ export default async function DocumentsPage({ searchParams }: { searchParams: Pr
 
   return (
     <>
-      <PageHeader title="Documents" subtitle="Every document in the family's records." actions={<ButtonLink href="/admin/upload">+ Upload Health Document</ButtonLink>} />
+      <PageHeader title="Documents" subtitle="Every document in the family's records." actions={<><ButtonLink href="/admin/documents/duplicates" variant="secondary">Find repeated documents</ButtonLink><ButtonLink href="/admin/upload">+ Upload Health Document</ButtonLink></>} />
       {pending.length > 0 && (
         <section aria-labelledby="to-review" className="mb-6 rounded-2xl border-2 border-warning bg-warning/10 p-5">
           {pending.some((d) => isBeingRead(d)) && <RefreshUntilRead />}

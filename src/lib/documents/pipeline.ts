@@ -2,6 +2,7 @@ import "server-only";
 import { ApiError, throwIfDbError } from "@/lib/api";
 import type { ServerSupabase } from "@/lib/supabase/server";
 import type { Viewer } from "@/lib/auth/viewer";
+import { compareDocuments } from "@/lib/ai/compare-documents";
 import { extractDocument, ExtractionError, EXTRACTION_MODEL } from "@/lib/ai/extract";
 import { assessIdentity, type ExtractedIdentity, type IdentityAssessment } from "@/lib/domain/identity";
 import { buildBiomarkerIndex, computeFlag, effectiveRange, parseNumeric, resultConfidence } from "@/lib/domain/biomarkers";
@@ -10,9 +11,10 @@ import { isExamType, isSpecialty } from "@/lib/domain/exams";
 import { listBiomarkers, listMembers } from "@/lib/data/queries";
 import { DOCUMENT_COLUMNS, type DocumentRow, type MemberRow } from "@/lib/data/types";
 import { formatDate } from "@/lib/format";
-import type { DiscardedDuplicate, DocumentReview, DuplicateNotice, ReviewResult, StoredExtraction } from "./review";
-import { findDuplicate, type DuplicateCandidate, type DuplicateMatch, type DuplicateResult, type DuplicateSnapshot } from "./duplicates";
+import type { DiscardedDuplicate, DocumentReview, DuplicateNotice, KnownFile, ReviewResult, StoredExtraction } from "./review";
+import { findDuplicate, justReadGoes, MAX_DAYS_APART, mayBeCopy, type DuplicateCandidate, type DuplicateMatch, type DuplicateResult, type DuplicateSnapshot } from "./duplicates";
 
+import { readFile } from "./find-copies";
 import { BUCKET, sha256Hex } from "./file-types";
 import { MAX_REFERENCE_TEXT, MAX_UNIT, MAX_VALUE_TEXT } from "./inputs";
 
@@ -110,27 +112,64 @@ function snapshotOf(doc: LoadedDocument): DuplicateSnapshot {
   };
 }
 
+interface PossibleCopy extends DuplicateCandidate {
+  storage_path: string;
+  mime_type: string;
+  readAt: string | null;
+}
+
 /**
  * Another live document with the same report as this one, among those the
  * viewer can read (RLS). Compared on what was read from each file: same date,
  * same person, and the same results (or, without results, the same details).
  */
 async function findDuplicateOf(supabase: ServerSupabase, doc: LoadedDocument): Promise<DuplicateMatch | null> {
-  if (!doc.document_date) return null;
+  return findDuplicate(snapshotOf(doc), await nearbyDocuments(supabase, doc, 0));
+}
+
+/**
+ * The same right after a reading, and more thoroughly: when there are no
+ * results to settle it, Claude compares the new file with the documents it
+ * could be a copy of. A match means this one goes.
+ */
+async function findCopyOf(supabase: ServerSupabase, doc: LoadedDocument, bytes: Uint8Array): Promise<DuplicateMatch | null> {
+  const others = await nearbyDocuments(supabase, doc, MAX_DAYS_APART);
+  const snapshot = snapshotOf(doc);
+  const goes = (other: PossibleCopy) => justReadGoes({ id: doc.id, readAt: doc.extraction?.extracted_at ?? new Date().toISOString() }, other);
+  const match = findDuplicate(snapshot, others.filter(goes));
+  if (match?.strength === "same_results") return match;
+  const likeliest = (c: PossibleCopy) => Number(c.id === match?.candidate.id) * 8 + Number(c.document_date === doc.document_date) * 4 + Number(c.document_type === doc.document_type) * 2 + Number(c.status === "filed");
+  const possible = others.filter((c) => goes(c) && mayBeCopy(snapshot, c)).sort((a, b) => likeliest(b) - likeliest(a)).slice(0, 4);
+  const verdicts = await Promise.all(possible.map(async (candidate) => {
+    const file = await readFile(supabase, candidate.storage_path);
+    return { candidate, verdict: file ? await compareDocuments({ bytes, mimeType: doc.mime_type }, { bytes: file, mimeType: candidate.mime_type }) : "unsure" };
+  }));
+  const same = verdicts.find((v) => v.verdict === "same");
+  if (same) return { candidate: same.candidate, strength: "same_document" };
+  // Details agree but the files couldn't be compared: the review says so.
+  return verdicts.some((v) => v.candidate.id === match?.candidate.id && v.verdict === "different") ? null : match;
+}
+
+/** Other live documents dated up to so many days before or after this one. */
+async function nearbyDocuments(supabase: ServerSupabase, doc: LoadedDocument, days: number): Promise<PossibleCopy[]> {
+  if (!doc.document_date) return [];
+  const date = doc.document_date;
+  const shifted = (by: number) => new Date(Date.parse(date) + by * 86_400_000).toISOString().slice(0, 10);
   const { data, error } = await supabase
     .from("documents")
-    .select("id, status, member_id, original_filename, created_at, document_date, document_type, title, provider, extracted_patient_name, extraction")
-    .eq("document_date", doc.document_date)
+    .select("id, status, member_id, original_filename, created_at, document_date, document_type, title, provider, extracted_patient_name, extraction, storage_path, mime_type")
+    .gte("document_date", shifted(-days))
+    .lte("document_date", shifted(days))
     .neq("id", doc.id)
     .is("deleted_at", null)
-    .limit(50);
+    .limit(200);
   throwIfDbError(error);
   const rows = (data ?? []) as {
     id: string; status: string; member_id: string | null; original_filename: string; created_at: string;
     document_date: string | null; document_type: string | null; title: string | null; provider: string | null;
-    extracted_patient_name: string | null; extraction: StoredExtraction | null;
+    extracted_patient_name: string | null; extraction: StoredExtraction | null; storage_path: string; mime_type: string;
   }[];
-  if (rows.length === 0) return null;
+  if (rows.length === 0) return [];
 
   // Documents filed without a reading (details entered by hand): compare
   // against the results that were filed.
@@ -149,8 +188,11 @@ async function findDuplicateOf(supabase: ServerSupabase, doc: LoadedDocument): P
     }
   }
 
-  const candidates: DuplicateCandidate[] = rows.map((r) => ({
+  return rows.map((r) => ({
     id: r.id,
+    storage_path: r.storage_path,
+    mime_type: r.mime_type,
+    readAt: r.extraction?.extracted_at ?? null,
     status: r.status,
     member_id: r.member_id,
     original_filename: r.original_filename,
@@ -162,27 +204,47 @@ async function findDuplicateOf(supabase: ServerSupabase, doc: LoadedDocument): P
     patient_name: r.extracted_patient_name ?? r.extraction?.patient_name ?? null,
     results: r.extraction?.results?.length ? r.extraction.results : (filedResults.get(r.id) ?? []),
   }));
-  return findDuplicate(snapshotOf(doc), candidates);
 }
 
-async function duplicateNotice(supabase: ServerSupabase, viewer: Viewer, match: DuplicateMatch): Promise<DuplicateNotice> {
-  const other = match.candidate;
-  const members = await listMembers(supabase);
+/** Where a document that is already in the records can be found. */
+function describeExisting(
+  other: Pick<DuplicateCandidate, "id" | "status" | "member_id" | "original_filename" | "created_at" | "document_date" | "document_type" | "title">,
+  viewer: Viewer, members: MemberRow[],
+) {
   const name = members.find((m) => m.id === other.member_id)?.display_name;
   const label = [other.title ?? documentTypeInfo(other.document_type).label, name, formatDate(other.document_date)].filter(Boolean).join(" — ");
   const message = other.status === "filed"
     ? `Already in the records: ${label} (uploaded ${formatDate(other.created_at)}).`
     : `Already uploaded on ${formatDate(other.created_at)} (${other.original_filename}) and waiting for review in Documents.`;
+  return { label, message, href: viewer.isSuperAdmin ? `/admin/documents/${other.id}` : null };
+}
+
+async function duplicateNotice(supabase: ServerSupabase, viewer: Viewer, match: DuplicateMatch): Promise<DuplicateNotice> {
+  const other = match.candidate;
   return {
     id: other.id,
     strength: match.strength,
     status: other.status,
-    label,
     original_filename: other.original_filename,
     uploaded_at: other.created_at,
-    message,
-    href: viewer.isSuperAdmin ? `/admin/documents/${other.id}` : null,
+    ...describeExisting(other, viewer, await listMembers(supabase)),
   };
+}
+
+/** Which files, by their fingerprint, the viewer can already see in the records. */
+export async function knownFiles(supabase: ServerSupabase, viewer: Viewer, hashes: string[]): Promise<KnownFile[]> {
+  const { data, error } = await supabase
+    .from("documents")
+    .select("id, status, member_id, original_filename, created_at, document_date, document_type, title, content_hash")
+    .in("content_hash", hashes)
+    .is("deleted_at", null);
+  throwIfDbError(error);
+  if (!data?.length) return [];
+  const members = await listMembers(supabase);
+  return data.map((d) => {
+    const { message, href } = describeExisting(d, viewer, members);
+    return { hash: d.content_hash as string, message, href };
+  });
 }
 
 /** `doc` as loadDocument returned it; `known` when its duplicate was already looked for. */
@@ -209,12 +271,13 @@ export async function documentReview(supabase: ServerSupabase, viewer: Viewer, d
 }
 
 /**
- * A new reading that holds the same results as a document uploaded earlier is
- * the same report saved again: it is removed (audited, like any deletion) and
- * the uploader is told where the original is. Weaker matches are only shown.
+ * A new reading that is the same report as another document (the same
+ * results, or the same document when the files were compared) is removed
+ * (audited, like any deletion) and the uploader is told where the original
+ * is. Weaker matches are only shown.
  */
 async function discardIfDuplicate(supabase: ServerSupabase, viewer: Viewer, doc: LoadedDocument, match: DuplicateMatch | null): Promise<DiscardedDuplicate | null> {
-  if (!match || match.strength !== "same_results" || match.candidate.created_at > doc.created_at) return null;
+  if (!match || match.strength === "same_details") return null;
   const notice = await duplicateNotice(supabase, viewer, match);
   const { data: storagePath, error } = await supabase.rpc("delete_document", {
     p_document_id: doc.id,
@@ -229,12 +292,14 @@ async function discardIfDuplicate(supabase: ServerSupabase, viewer: Viewer, doc:
  * Step 4–5 of the upload workflow: read the file (with the uploader's own
  * session, so storage policies apply), extract it, check identity against
  * every member the uploader may file for, match biomarkers, and store the
- * result for review. Nothing is filed until a person confirms.
+ * result for review. Nothing is filed until a person confirms. A copy of a
+ * document already there is removed, unless the uploader said to keep it.
  */
-export async function processDocument(supabase: ServerSupabase, viewer: Viewer, documentId: string): Promise<DocumentReview | DiscardedDuplicate> {
+export async function processDocument(supabase: ServerSupabase, viewer: Viewer, documentId: string, options: { keepCopy?: boolean } = {}): Promise<DocumentReview | DiscardedDuplicate> {
   const doc = await loadDocument(supabase, documentId);
   if (doc.status === "filed") throw new ApiError(409, "This document has already been filed.");
 
+  let bytes: Uint8Array | null = null;
   try {
     const [{ data: file, error: downloadError }, biomarkers, candidates] = await Promise.all([
       supabase.storage.from(BUCKET).download(doc.storage_path),
@@ -242,7 +307,7 @@ export async function processDocument(supabase: ServerSupabase, viewer: Viewer, 
       fileableMembers(supabase, viewer),
     ]);
     if (downloadError || !file) throw new ExtractionError("The uploaded file could not be read back. Please upload it again.");
-    const bytes = new Uint8Array(await file.arrayBuffer());
+    bytes = new Uint8Array(await file.arrayBuffer());
     // The browser sends the file to storage itself, after registering its size
     // and fingerprint: check that what arrived is that file.
     if (bytes.byteLength !== Number(doc.size_bytes) || (doc.content_hash && (await sha256Hex(bytes)) !== doc.content_hash)) {
@@ -331,6 +396,7 @@ export async function processDocument(supabase: ServerSupabase, viewer: Viewer, 
     }
   }
   const read = await loadDocument(supabase, documentId);
-  const duplicate = await findDuplicateOf(supabase, read);
+  if (options.keepCopy || read.status !== "ready_for_review" || !bytes) return documentReview(supabase, viewer, read);
+  const duplicate = await findCopyOf(supabase, read, bytes);
   return (await discardIfDuplicate(supabase, viewer, read, duplicate)) ?? documentReview(supabase, viewer, read, { duplicate });
 }

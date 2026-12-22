@@ -66,8 +66,8 @@ export interface DocumentReview {
 
 export interface DuplicateNotice {
   id: string;
-  /** same_results: same date, person and results. same_details: same date, person, type, provider and title. */
-  strength: "same_results" | "same_details";
+  /** same_results: same date, person and results. same_details: same date, person, type, provider and title. same_document: the files were compared. */
+  strength: "same_results" | "same_details" | "same_document";
   status: string;
   label: string;
   original_filename: string;
@@ -90,4 +90,37 @@ export interface DiscardedDuplicate {
  */
 export function isBeingRead(doc: { status: string; created_at: string }, now = Date.now()): boolean {
   return doc.status === "processing" && now - Date.parse(doc.created_at) < 5 * 60_000;
+}
+
+/** A file about to be uploaded that is already in the records. */
+export interface KnownFile {
+  hash: string;
+  message: string;
+  href: string | null;
+}
+
+export interface CopyItem {
+  id: string;
+  title: string;
+  member: string | null;
+  documentDate: string | null;
+  provider: string | null;
+  filename: string;
+  uploadedAt: string;
+  filed: boolean;
+}
+
+/** A document that is in the records more than once: the one to keep, and its copies. */
+export interface CopyGroup {
+  keep: CopyItem;
+  copies: (CopyItem & { certain: boolean; reason: string })[];
+}
+
+export interface CopyScan {
+  groups: CopyGroup[];
+  checked: number;
+  /** Pairs left for the next check. */
+  notCompared: number;
+  /** Pairs of documents ("id,id") already compared and not found to be copies; the next check skips them. */
+  compared: Record<string, "different" | "unsure">;
 }
