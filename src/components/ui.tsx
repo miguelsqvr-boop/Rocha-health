@@ -128,3 +128,13 @@ export function Stat({ label, value, hint }: { label: string; value: ReactNode; 
     </div>
   );
 }
+
+/** Open or download a document's original file. Works while it waits for review too; every use is audited. */
+export function OriginalFileLinks({ documentId, className = "tap text-accent" }: { documentId: string; className?: string }) {
+  return (
+    <>
+      <a href={`/api/documents/${documentId}/file`} target="_blank" rel="noreferrer" className={className}>View original</a>
+      <a href={`/api/documents/${documentId}/file?download=1`} className={className}>Download</a>
+    </>
+  );
+}

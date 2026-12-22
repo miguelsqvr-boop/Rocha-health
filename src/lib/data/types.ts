@@ -99,6 +99,8 @@ export interface ExamRequestRow {
 export const EXAM_REQUEST_COLUMNS =
   "id, member_id, title, document_date, provider, doctor_name, specialty, requested_exams(id, exam_name, exam_type, body_site, sort_order, status, event_date, event_time, place, notes, result_document_id)";
 
+export const EXAM_REMINDER_COLUMNS = "id, member_id, title, exam_type, due_on, repeat_months, notes, last_done_on, done";
+
 export interface ResultRow {
   id: string;
   member_id: string;

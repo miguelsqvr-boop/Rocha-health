@@ -1,6 +1,6 @@
 # Handoff: where Rocha Health stands
 
-_Last updated 26 Oct 2026: results linked to exam requests automatically (and by hand), exam progress (to do / booked / done, when and where), uploads up to 20 MB (browser → storage directly), Surgeries & Procedures, phone-ready (bottom navigation, Take a photo, add to home screen), exam requests, results that need attention with "Why might this be?", reference ranges on every chart the labs allow (white-cell differential in the catalogue, units merged)._
+_Last updated 22 Dec 2026: exam reminders (when an exam is due, with a Reminders area), "Graça is Gracinha" name rule, originals can be opened and downloaded during review. Before that (26 Oct 2026): results linked to exam requests automatically (and by hand), exam progress (to do / booked / done, when and where), uploads up to 20 MB (browser → storage directly), Surgeries & Procedures, phone-ready (bottom navigation, Take a photo, add to home screen), exam requests, results that need attention with "Why might this be?", reference ranges on every chart the labs allow (white-cell differential in the catalogue, units merged)._
 
 Read this, then `AGENTS.md` (rules for changing the code) and `README.md` (what the app does and how to set it up).
 
@@ -21,6 +21,7 @@ Read this, then `AGENTS.md` (rules for changing the code) and `README.md` (what 
 | Security advisor | Two expected notices: `wearable_credentials` has RLS with no policies (service role only, by design), and signed-in users can execute the 11 `SECURITY DEFINER` RPCs (each re-checks `auth.uid()` and permissions). Nothing reachable by `anon`. |
 | Exam requests and lab links | `20261025000300_lab_test_links` adds the white-cell differential (% and absolute) to the catalogue, unlinks 5 results linked to a test they can't be (urine-strip words, the electrophoresis albumin %) and links the existing differential results, with one audit entry per person. `20261025000400_exam_requests` adds `documents.doctor_name`/`specialty`, the `requested_exams` table (RLS, read only through `member_ids_with('read')`, written only by `confirm_document`/`update_document_details`), and extends those RPCs and `delete_document`. |
 | Exam results | `20261026000200_exam_results` (applied 26 Oct 2026, functions, triggers and grants identical to a local build) adds `requested_exams.result_document_id`, `link_exam_results` (same person only, marks done with the result's date and place, audited) and triggers that drop a link when the exam goes back to booked or to do, or the result is moved, unfiled or deleted. The app asks Claude which filed document reports which open exam when a result or a request is filed (`src/lib/documents/exam-results.ts`); "Find results" runs it again. |
+| Exam reminders | `20261222000100_exam_reminders` adds the `exam_reminders` table (RLS through `member_ids_with`, column-level write grants, audited by trigger). **Not applied to the live project yet**: apply it before deploying the Reminders pages; until then they are empty and saving a reminder fails. |
 | Migration history | Supabase lists `family_access_model`, `reference_data`, `word_documents`, `duplicate_uploads`, `lab_test_links`, `exam_progress` and `exam_results` under the timestamps they were applied (20261024…, 20261025161859, 20261025170856, 20261025181342, 20261026091949, 20261026101148). `family_rpcs` and `exam_requests` aren't listed because they went through the SQL editor (`exam_requests` on 25 Oct 2026; its functions match the repo apart from `\r\n` line endings). Before ever using the Supabase CLI against this project, run `supabase migration repair --status reverted 20261024103817 20261024105037 20261025161859 20261025170856 20261025181342 20261026091949 20261026101148` and `supabase migration repair --status applied 20261003000100 20261003000200 20261003000300 20261025000100 20261025000200 20261025000300 20261025000400 20261026000100 20261026000200` so `db push` doesn't try to re-run them. |
 | Free plan | Paused after about a week with little activity (Supabase emails a warning first; resume from the dashboard), no automatic backups, 500 MB database / 1 GB files. Export records regularly, and consider moving the project to a paid organisation (Settings → General → Transfer project) once real records are in. |
 | Claude's access | The Supabase connector in Claude was authorised for the Rocha Family organisation to do this setup. Switch it back to "miguelsqvr-boop's Org" (Customize → Connectors → Supabase) before real medical records are uploaded, so Claude sessions can't reach this database. |
@@ -29,7 +30,7 @@ Read this, then `AGENTS.md` (rules for changing the code) and `README.md` (what 
 
 - **Database** (`supabase/migrations/`): schema, row-level security, audited RPCs, private storage policies, append-only audit log, reference data (categories, 44 biomarkers including Portuguese lab names, preventive-care rules).
 - **App** (Next.js 16): Family Health dashboard, Family Overview, upload wizard with wrong-person warnings, documents, members and invitations, permissions, audit log, settings, each person's My Health pages, View as, and a permission-scoped Claude assistant.
-- **Tests**: 219 SQL access checks (`npm run test:db`, run twice: once as an older Supabase project that grants new tables to API roles automatically, once as a newer one that doesn't), 61 unit tests (`npm test`), CI in `.github/workflows/ci.yml`.
+- **Tests**: 242 SQL access checks (`npm run test:db`, run twice: once as an older Supabase project that grants new tables to API roles automatically, once as a newer one that doesn't), 78 unit tests (`npm test`), CI in `.github/workflows/ci.yml`.
 
 ## Key decisions (and why)
 
@@ -61,7 +62,7 @@ Read this, then `AGENTS.md` (rules for changing the code) and `README.md` (what 
 
 - Wearable sync (tables, permissions and private token storage exist; no provider connected).
 - UI for granular sharing (the database supports view-only, upload-only, full, temporary, doctor and caregiver grants).
-- Notifications: shown in-app, but no "mark as read" action and no email or push delivery.
+- Notifications: shown in-app, but no "mark as read" action and no email or push delivery (exam reminders are in-app only too).
 - Preventive care: no button to record a completed check-up yet (the `preventive_care_completions` table exists and is counted).
 - Medications and supplements can be added but not edited, stopped or deleted from the UI.
 - Settings: biomarkers, categories and preventive rules can be added or overridden, but not deleted.

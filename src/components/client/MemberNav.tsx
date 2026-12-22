@@ -11,6 +11,7 @@ export const MEMBER_SECTIONS = [
   ["labs", "Lab Results"],
   ["trends", "Trends"],
   ["exam-requests", "Exam Requests"],
+  ["reminders", "Reminders"],
   ["sleep", "Sleep"],
   ["fitness", "Fitness"],
   ["body-composition", "Body Composition"],

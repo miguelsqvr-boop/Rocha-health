@@ -3,8 +3,10 @@ import type { ServerSupabase } from "@/lib/supabase/server";
 import { CATEGORY_LABELS } from "@/lib/domain/taxonomy";
 import type { BiomarkerDefinition } from "@/lib/domain/biomarkers";
 import type { PreventiveRule } from "@/lib/domain/preventive";
+import type { ExamReminder } from "@/lib/domain/reminders";
 import {
   DOCUMENT_COLUMNS,
+  EXAM_REMINDER_COLUMNS,
   EXAM_REQUEST_COLUMNS,
   MEMBER_COLUMNS,
   RESULT_COLUMNS,
@@ -93,6 +95,14 @@ export async function examRequests(supabase: ServerSupabase, memberId?: string):
     ...r,
     requested_exams: [...r.requested_exams].sort((a, b) => a.sort_order - b.sort_order),
   }));
+}
+
+/** When exams are due, soonest first: the family's (through RLS), or one person's. */
+export async function examReminders(supabase: ServerSupabase, memberId?: string): Promise<ExamReminder[]> {
+  let query = supabase.from("exam_reminders").select(EXAM_REMINDER_COLUMNS);
+  if (memberId) query = query.eq("member_id", memberId);
+  const { data } = await query.order("due_on");
+  return (data ?? []) as ExamReminder[];
 }
 
 export async function memberResults(supabase: ServerSupabase, memberId: string): Promise<ResultRow[]> {

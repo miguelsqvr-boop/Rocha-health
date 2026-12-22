@@ -8,7 +8,7 @@ import { listMembers, memberResults } from "@/lib/data/queries";
 import { ApiError } from "@/lib/api";
 import { documentTypeInfo } from "@/lib/domain/taxonomy";
 import { formatDate, formatDateTime, formatRange, formatValue } from "@/lib/format";
-import { Badge, Card, FlagBadge, PageHeader, buttonClass } from "@/components/ui";
+import { Badge, Card, FlagBadge, OriginalFileLinks, PageHeader, buttonClass } from "@/components/ui";
 import { ActionButton } from "@/components/client/ActionButton";
 import { DetailsEditor, MoveDocumentForm, ResultEditor, ReviewPanel } from "@/components/client/DocumentAdmin";
 
@@ -29,7 +29,8 @@ export default async function DocumentPage({ params }: { params: Promise<{ id: s
         <PageHeader title={`Review: ${doc.original_filename}`} subtitle={`Uploaded by ${doc.uploaded_by_name ?? "—"} on ${formatDateTime(doc.created_at)}`}
           actions={
             <>
-              <a href={`/api/documents/${doc.id}/file`} target="_blank" rel="noreferrer" className={buttonClass.secondary}>Open original</a>
+              {/* Once it has been read, the review below offers the original itself. */}
+              {doc.status === "processing" && <OriginalFileLinks documentId={doc.id} className={buttonClass.secondary} />}
               {doc.status === "ready_for_review" && (
                 <ActionButton method="POST" url={`/api/documents/${doc.id}/process`} variant="secondary"
                   confirm="Read this document again? The details below will be replaced by a fresh reading.">Read again</ActionButton>

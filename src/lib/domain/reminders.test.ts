@@ -1,0 +1,65 @@
+import { describe, expect, it } from "vitest";
+import { completeReminder, daysUntil, describeDue, describeRepeat, dueExams, dueNow, dueStatus, type ExamReminder } from "./reminders";
+import type { PreventiveItem, PreventiveRule } from "./preventive";
+
+const today = new Date("2026-12-22T15:30:00Z");
+const reminder = (patch: Partial<ExamReminder>): ExamReminder => ({
+  id: "r", member_id: "m", title: "MRI", exam_type: "mri", due_on: "2027-01-10", repeat_months: null, notes: null, last_done_on: null, done: false, ...patch,
+});
+const rule = (code: string, title: string) => ({ code, title } as PreventiveRule);
+const preventive = (code: string, title: string, dueOn: string | null): PreventiveItem => ({
+  rule: rule(code, title), lastDone: dueOn ? "2025-01-01" : null, dueOn, status: dueOn ? "overdue" : "no_record",
+});
+
+describe("exam reminders", () => {
+  it("counts whole days, whatever the time of day", () => {
+    expect(daysUntil("2026-12-22", today)).toBe(0);
+    expect(daysUntil("2026-12-23", today)).toBe(1);
+    expect(daysUntil("2026-12-21", today)).toBe(-1);
+  });
+
+  it("is due from two months before the date, and overdue from the day after it", () => {
+    expect(dueStatus("2026-12-21", today)).toBe("overdue");
+    expect(dueStatus("2026-12-22", today)).toBe("due_soon");
+    expect(dueStatus("2027-02-20", today)).toBe("due_soon");
+    expect(dueStatus("2027-02-21", today)).toBe("later");
+  });
+
+  it("brings reminders, preventive care and bookings together, soonest first", () => {
+    const items = dueExams({
+      today,
+      reminders: [reminder({}), reminder({ id: "far", title: "Colonoscopy", due_on: "2028-05-01" }), reminder({ id: "old", done: true, last_done_on: "2026-01-01" })],
+      preventive: [preventive("eye_exam", "Eye exam", "2026-12-01"), preventive("dental_checkup", "Dental check-up", null)],
+      requestedExams: [
+        { id: "e1", exam_name: "Ecocardiograma", status: "scheduled", event_date: "2026-12-28", event_time: "10:30:00", place: "CUF" },
+        { id: "e2", exam_name: "Holter", status: "to_do", event_date: null, event_time: null, place: null },
+        { id: "e3", exam_name: "ECG", status: "done", event_date: "2026-12-20", event_time: null, place: null },
+      ],
+    });
+    expect(items.map((i) => [i.kind, i.title, i.status])).toEqual([
+      ["preventive", "Eye exam", "overdue"],
+      ["booked", "Ecocardiograma", "due_soon"],
+      ["reminder", "MRI", "due_soon"],
+      ["reminder", "Colonoscopy", "later"],
+    ]);
+    expect(dueNow(items)).toHaveLength(3);
+  });
+
+  it("says when in plain words", () => {
+    const say = (dueOn: string, kind: "reminder" | "booked" = "reminder") => describeDue({ kind, dueOn }, today);
+    expect(say("2026-12-22")).toBe("Due today");
+    expect(say("2026-12-23")).toBe("Due in 1 day");
+    expect(say("2027-06-22")).toBe("Due in 6 months");
+    expect(say("2029-12-22")).toBe("Due in 3 years");
+    expect(say("2026-12-19")).toBe("3 days overdue");
+    expect(say("2026-12-23", "booked")).toBe("Tomorrow");
+    expect(say("2026-12-20", "booked")).toBe("Was 2 days ago");
+    expect([null, 1, 6, 12, 24].map(describeRepeat)).toEqual([null, "every month", "every 6 months", "every year", "every 2 years"]);
+  });
+
+  it("closes a one-off when done, and sets the next date of a repeating one", () => {
+    expect(completeReminder(reminder({}), "2026-12-20")).toEqual({ last_done_on: "2026-12-20", due_on: "2027-01-10", done: true });
+    // Counted from the day it was done, not the day it was due; month ends are kept.
+    expect(completeReminder(reminder({ repeat_months: 6 }), "2026-08-31")).toEqual({ last_done_on: "2026-08-31", due_on: "2027-02-28", done: false });
+  });
+});

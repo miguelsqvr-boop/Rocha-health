@@ -7,7 +7,7 @@ import { buildFilingPath, DOCUMENT_TYPE_CODES, DOCUMENT_TYPES, documentTypeInfo 
 import { parseNumeric } from "@/lib/domain/biomarkers";
 import { formatDate, formatRange } from "@/lib/format";
 import { isFutureDate } from "@/lib/validation";
-import { buttonClass, inputClass } from "@/components/ui";
+import { buttonClass, inputClass, OriginalFileLinks } from "@/components/ui";
 import { callApi } from "./api";
 import { DoctorFields, ExamListEditor, cleanExams } from "./ExamFields";
 
@@ -123,6 +123,11 @@ export function ReviewForm({ review, selectedMemberId, onSaved, onCancelled }: P
 
   return (
     <div className="space-y-5">
+      <div className="flex flex-wrap items-center gap-2 text-sm">
+        <span className="mr-auto min-w-0 break-words text-ink-2">Check it against the original: <span className="text-ink">{review.original_filename}</span></span>
+        <OriginalFileLinks documentId={review.id} className={buttonClass.secondary} />
+      </div>
+
       {review.duplicate && (
         <div role="alert" className="rounded-xl border-2 border-warning bg-warning/10 p-4 text-sm text-ink">
           <p className="font-semibold">

@@ -1,19 +1,21 @@
 import Link from "next/link";
 import { memberPage } from "@/lib/member-page";
 import {
-  examRequests, listPreventiveRules, memberDocuments, memberPreventiveCompletions, memberResults, memberTimeline, memberWellness, unreadNotifications,
+  examReminders, examRequests, listPreventiveRules, memberDocuments, memberPreventiveCompletions, memberResults, memberTimeline, memberWellness, unreadNotifications,
 } from "@/lib/data/queries";
 import { LAB_DOMAINS, fitnessStatus, labDomainStatus, needsAttention, sleepStatus } from "@/lib/domain/health-summary";
 import { preventiveItems } from "@/lib/domain/preventive";
+import { dueExams, dueNow } from "@/lib/domain/reminders";
 import { formatDate } from "@/lib/format";
 import { Badge, Card, EmptyState, StatusPill } from "@/components/ui";
 import { NeedsAttention } from "@/components/member/NeedsAttention";
+import { DueExamList } from "@/components/member/DueExams";
 import { ExamStatusBadge } from "@/components/client/ExamProgress";
 import { describeProgress } from "@/lib/domain/exams";
 
 export default async function MemberOverview({ params }: { params: Promise<{ memberId: string }> }) {
-  const { subject, supabase, ownView } = await memberPage(params);
-  const [results, wellness, docs, rules, completions, timeline, notifications, requests] = await Promise.all([
+  const { subject, supabase, ownView, canWrite } = await memberPage(params);
+  const [results, wellness, docs, rules, completions, timeline, notifications, requests, reminders] = await Promise.all([
     memberResults(supabase, subject.id),
     memberWellness(supabase, subject.id, 60),
     memberDocuments(supabase, subject.id),
@@ -22,6 +24,7 @@ export default async function MemberOverview({ params }: { params: Promise<{ mem
     memberTimeline(supabase, subject.id, 8),
     ownView ? unreadNotifications(supabase, subject.id) : Promise.resolve([]),
     examRequests(supabase, subject.id),
+    examReminders(supabase, subject.id),
   ]);
   // Requested exams not done yet: booked ones first (soonest first), then the oldest requests.
   const openExams = requests
@@ -39,6 +42,8 @@ export default async function MemberOverview({ params }: { params: Promise<{ mem
     results: points.map((p) => ({ biomarker_code: p.biomarker_code, result_date: p.result_date })),
     completions,
   }).filter((i) => i.status !== "up_to_date");
+  // Booked exams and preventive care have their own cards below.
+  const dueReminders = dueNow(dueExams({ reminders, preventive: [], requestedExams: [] }));
   const base = `/m/${subject.id}`;
 
   return (
@@ -53,6 +58,11 @@ export default async function MemberOverview({ params }: { params: Promise<{ mem
         </Card>
       )}
       {results.length > 0 && <NeedsAttention items={attention} memberId={subject.id} />}
+      {dueReminders.length > 0 && (
+        <Card title={`Exams due (${dueReminders.length})`} action={<Link href={`${base}/reminders`} className="tap text-sm text-accent">All reminders</Link>}>
+          <DueExamList rows={dueReminders.map((item) => ({ item, member: subject }))} canUpdate={canWrite} />
+        </Card>
+      )}
       {openExams.length > 0 && (
         <Card
           title={`Exams to do (${openExams.length})`}
