@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { EXAM_TYPE_CODES } from "@/lib/domain/exams";
+import { REMINDER_TYPE_CODES } from "@/lib/domain/reminders";
 
 export const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 
@@ -30,7 +30,7 @@ export const MemberProfileInput = z.object({
 
 export const ReminderInput = z.object({
   title: z.string().trim().min(1).max(200),
-  examType: z.enum(EXAM_TYPE_CODES as [string, ...string[]]),
+  examType: z.enum(REMINDER_TYPE_CODES as [string, ...string[]]),
   dueOn: calendarDate,
   repeatMonths: z.number().int().min(1).max(120).nullable(),
   notes: z.string().trim().max(500).nullable(),

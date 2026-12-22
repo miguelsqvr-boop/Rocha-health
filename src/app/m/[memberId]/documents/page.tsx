@@ -2,6 +2,9 @@ import Link from "next/link";
 import { memberPage } from "@/lib/member-page";
 import { memberDocuments } from "@/lib/data/queries";
 import { documentTypeInfo } from "@/lib/domain/taxonomy";
+import { reminderFromDocument } from "@/lib/domain/reminders";
+import { ReviewLink } from "@/components/client/Pending";
+import { AddReminder } from "@/components/client/ReminderForms";
 import { formatDate } from "@/lib/format";
 import { Badge, ButtonLink, Card, EmptyState, OriginalFileLinks } from "@/components/ui";
 import { RequestCorrection } from "@/components/client/MemberForms2";
@@ -36,7 +39,7 @@ export default async function DocumentsPage({ params, searchParams }: { params: 
                 <span className="min-w-0 break-words text-ink">{d.original_filename}</span>
                 <Badge tone="warning">{d.status === "failed" ? "Needs details" : "Needs review"}</Badge>
                 <span className="ml-auto flex gap-3"><OriginalFileLinks documentId={d.id} /></span>
-                {isAdmin && <Link className="tap text-accent" href={`/admin/documents/${d.id}`}>Review</Link>}
+                {isAdmin && <ReviewLink documentId={d.id} />}
               </li>
             ))}
           </ul>
@@ -54,6 +57,9 @@ export default async function DocumentsPage({ params, searchParams }: { params: 
                 </div>
                 <a href={`/api/documents/${d.id}/file`} target="_blank" rel="noreferrer" className="tap text-accent">View</a>
                 <a href={`/api/documents/${d.id}/file?download=1`} className="tap text-accent">Download</a>
+                {canWrite && d.document_type !== "exam_request" && (
+                  <AddReminder compact label="Due again…" people={[{ id: subject.id, display_name: subject.display_name }]} initial={reminderFromDocument(d.document_type, d.title)} />
+                )}
                 {isAdmin ? <Link href={`/admin/documents/${d.id}`} className="tap text-accent">Edit / move</Link>
                   : canWrite && <RequestCorrection memberId={subject.id} entityType="document" entityId={d.id} label={`${d.title ?? "Document"} on ${formatDate(d.document_date)}`} />}
               </li>

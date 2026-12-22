@@ -3,14 +3,30 @@
 // preventive care (due dates worked out from the records) and booked
 // requested exams.
 
-import { EXAM_TYPES } from "./exams";
+import { EXAM_GROUPS, EXAM_TYPES } from "./exams";
+import { normalizeText } from "./names";
 import { addMonths, DUE_SOON_DAYS, type PreventiveItem } from "./preventive";
+import { documentTypeInfo } from "./taxonomy";
+
+/** What a reminder can be for: an appointment, or any exam or lab test. */
+export const REMINDER_GROUPS = { appointment: "Appointments", ...EXAM_GROUPS } as const;
+export const REMINDER_TYPES: Record<string, { label: string; group: keyof typeof REMINDER_GROUPS }> = {
+  doctor_appointment: { label: "Doctor's appointment", group: "appointment" },
+  dentist: { label: "Dentist", group: "appointment" },
+  vaccination: { label: "Vaccination", group: "appointment" },
+  ...EXAM_TYPES,
+};
+export const REMINDER_TYPE_CODES = Object.keys(REMINDER_TYPES);
+
+export function reminderTypeLabel(code: string): string {
+  return (REMINDER_TYPES[code] ?? EXAM_TYPES.other).label;
+}
 
 export interface ExamReminder {
   id: string;
   member_id: string;
   title: string;
-  /** A code from EXAM_TYPES. */
+  /** A code from REMINDER_TYPES. */
   exam_type: string;
   due_on: string;
   /** Null: a one-off. */
@@ -119,10 +135,33 @@ export function describeRepeat(months: number | null): string | null {
   return months === 1 ? "every month" : `every ${months} months`;
 }
 
-/** Exam names to offer when adding a reminder: common ones, and requested exams still to do. */
+/** The open reminder set for an exam of this name, if any. */
+export function reminderFor<R extends Pick<ExamReminder, "member_id" | "title" | "done">>(reminders: R[], memberId: string, examName: string): R | undefined {
+  const name = normalizeText(examName);
+  return reminders.find((r) => !r.done && r.member_id === memberId && normalizeText(r.title) === name);
+}
+
+const APPOINTMENT_DOCUMENTS: Record<string, string> = {
+  consultation_note: "doctor_appointment",
+  referral: "doctor_appointment",
+  dental_record: "dentist",
+  vaccination_record: "vaccination",
+};
+
+/** What "due again" means for a filed document: the same exam, or another appointment. */
+export function reminderFromDocument(documentType: string | null, title: string | null): { title: string; exam_type: string } {
+  const appointment = documentType ? APPOINTMENT_DOCUMENTS[documentType] : undefined;
+  if (appointment) return { title: reminderTypeLabel(appointment), exam_type: appointment };
+  return {
+    title: title?.trim() || documentTypeInfo(documentType).label,
+    exam_type: documentType && documentType in EXAM_TYPES ? documentType : "other",
+  };
+}
+
+/** Names to offer when adding a reminder: common ones, and requested exams still to do. */
 export function reminderSuggestions(requested: { exam_name: string; exam_type: string; status: string }[]): { title: string; exam_type: string }[] {
-  const common = (["blood_test", "ultrasound", "mri", "ecg", "echocardiogram", "mammogram", "endoscopy", "eye_exam"] as const)
-    .map((code) => ({ title: EXAM_TYPES[code].label, exam_type: code as string }));
+  const common = (["doctor_appointment", "dentist", "blood_test", "ultrasound", "mri", "ecg", "echocardiogram", "mammogram", "endoscopy", "eye_exam"] as const)
+    .map((code) => ({ title: reminderTypeLabel(code), exam_type: code as string }));
   const open = requested.filter((e) => e.status === "to_do").map((e) => ({ title: e.exam_name, exam_type: e.exam_type }));
   return [...new Map([...common, ...open].map((s) => [s.title, s])).values()];
 }

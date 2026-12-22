@@ -13,6 +13,7 @@ import {
   type ExamRequestFilters,
   type ExamRequestGrouping,
 } from "@/lib/domain/exams";
+import { reminderFor, type ExamReminder } from "@/lib/domain/reminders";
 import { formatDate } from "@/lib/format";
 import { Avatar, Badge, Card, EmptyState, cx } from "@/components/ui";
 import { ExamProgressRow, FindResults, MarkAllDone, type ResultChoice } from "@/components/client/ExamProgress";
@@ -51,6 +52,8 @@ export function ExamRequestsBoard(props: {
   canUpdate: (memberId: string) => boolean;
   /** Filed documents that can be results (to show and choose linked results). */
   results: ResultDocumentRow[];
+  /** Due dates already set, to show beside each exam. */
+  reminders: ExamReminder[];
 }) {
   const { requests, basePath, params, members } = props;
   const by: ExamRequestGrouping = GROUPINGS.some((g) => g.by === params.by) ? (params.by as ExamRequestGrouping) : "date";
@@ -204,6 +207,9 @@ export function ExamRequestsBoard(props: {
                               resultDocumentId={e.result_document_id}
                               result={e.result_document_id ? (resultById.get(e.result_document_id) ?? null) : null}
                               resultChoices={choices}
+                              person={{ id: r.member_id, display_name: person?.display_name ?? "" }}
+                              examType={e.exam_type}
+                              dueOn={reminderFor(props.reminders, r.member_id, e.exam_name)?.due_on ?? null}
                             />
                           ))}
                         </ul>

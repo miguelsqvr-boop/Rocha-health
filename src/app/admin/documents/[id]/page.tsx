@@ -7,8 +7,12 @@ import { documentReview, loadDocument } from "@/lib/documents/pipeline";
 import { listMembers, memberResults } from "@/lib/data/queries";
 import { ApiError } from "@/lib/api";
 import { documentTypeInfo } from "@/lib/domain/taxonomy";
+import { reminderFromDocument } from "@/lib/domain/reminders";
+import { Elapsed, RefreshUntilRead } from "@/components/client/Pending";
+import { isBeingRead } from "@/lib/documents/review";
+import { AddReminder } from "@/components/client/ReminderForms";
 import { formatDate, formatDateTime, formatRange, formatValue } from "@/lib/format";
-import { Badge, Card, FlagBadge, OriginalFileLinks, PageHeader, buttonClass } from "@/components/ui";
+import { Badge, Card, FlagBadge, OriginalFileLinks, Spinner, PageHeader, buttonClass } from "@/components/ui";
 import { ActionButton } from "@/components/client/ActionButton";
 import { DetailsEditor, MoveDocumentForm, ResultEditor, ReviewPanel } from "@/components/client/DocumentAdmin";
 
@@ -18,12 +22,14 @@ export default async function DocumentPage({ params }: { params: Promise<{ id: s
   const viewer = await requireSuperAdmin();
   const { id } = await params;
   const supabase = await createSupabaseServerClient();
-  const doc = await loadDocument(supabase, id).catch((e) => { if (e instanceof ApiError) notFound(); throw e; });
-  const members = await listMembers(supabase);
+  const [doc, members] = await Promise.all([
+    loadDocument(supabase, id).catch((e) => { if (e instanceof ApiError) notFound(); throw e; }),
+    listMembers(supabase),
+  ]);
   const owner = members.find((m) => m.id === doc.member_id);
 
   if (doc.status !== "filed") {
-    const review = await documentReview(supabase, viewer, id);
+    const review = await documentReview(supabase, viewer, doc);
     return (
       <>
         <PageHeader title={`Review: ${doc.original_filename}`} subtitle={`Uploaded by ${doc.uploaded_by_name ?? "—"} on ${formatDateTime(doc.created_at)}`}
@@ -32,7 +38,7 @@ export default async function DocumentPage({ params }: { params: Promise<{ id: s
               {/* Once it has been read, the review below offers the original itself. */}
               {doc.status === "processing" && <OriginalFileLinks documentId={doc.id} className={buttonClass.secondary} />}
               {doc.status === "ready_for_review" && (
-                <ActionButton method="POST" url={`/api/documents/${doc.id}/process`} variant="secondary"
+                <ActionButton pendingLabel="Reading the document…" method="POST" url={`/api/documents/${doc.id}/process`} variant="secondary"
                   confirm="Read this document again? The details below will be replaced by a fresh reading.">Read again</ActionButton>
               )}
               <ActionButton method="DELETE" url={`/api/documents/${doc.id}`} variant="danger" body={{ reason: "Removed before filing" }}
@@ -40,16 +46,22 @@ export default async function DocumentPage({ params }: { params: Promise<{ id: s
             </>
           } />
         <Card>
-          {doc.status === "processing" ? (
+          {isBeingRead(doc) ? (
+            <div role="status" className="flex items-center gap-3 text-base text-ink">
+              <span className="text-accent"><Spinner /></span>
+              This document is being read now. Its review opens here by itself. <Elapsed since={Date.parse(doc.created_at)} />
+              <RefreshUntilRead />
+            </div>
+          ) : doc.status === "processing" ? (
             <div className="space-y-3 text-sm text-ink-2">
               <p>This document hasn't been read yet.</p>
-              <ActionButton method="POST" url={`/api/documents/${doc.id}/process`} variant="primary">Read and identify now</ActionButton>
+              <ActionButton method="POST" url={`/api/documents/${doc.id}/process`} variant="primary" pendingLabel="Reading the document…">Read and identify now</ActionButton>
             </div>
           ) : (
             <>
               {doc.status === "failed" && (
                 <div className="mb-4 flex flex-wrap items-center gap-3">
-                  <ActionButton method="POST" url={`/api/documents/${doc.id}/process`} variant="primary">Try reading it again</ActionButton>
+                  <ActionButton method="POST" url={`/api/documents/${doc.id}/process`} variant="primary" pendingLabel="Reading the document…">Try reading it again</ActionButton>
                   <span className="text-sm text-ink-2">Use this after a setup problem (like a missing API key) has been fixed.</span>
                 </div>
               )}
@@ -114,6 +126,10 @@ export default async function DocumentPage({ params }: { params: Promise<{ id: s
               </tbody>
             </table>
           )}
+        </Card>
+        <Card title="When is it due again?">
+          <p className="mb-3 text-sm text-ink-2">Set the date of the next one and it appears in Reminders.</p>
+          <AddReminder people={[{ id: doc.member_id!, display_name: owner?.display_name ?? "" }]} initial={reminderFromDocument(doc.document_type, doc.title)} />
         </Card>
         <Card title="Wrong person?">
           <p className="mb-3 text-sm text-ink-2">Move this document and its results to the right family member. Access changes immediately.</p>

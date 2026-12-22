@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { LinkSpinner } from "./Pending";
 import { usePathname } from "next/navigation";
 import { useEffect, useRef } from "react";
 import { cx } from "@/components/ui";
@@ -11,7 +12,7 @@ export const MEMBER_SECTIONS = [
   ["labs", "Lab Results"],
   ["trends", "Trends"],
   ["exam-requests", "Exam Requests"],
-  ["reminders", "Reminders"],
+  ["reminders", "Reminders & Due Dates"],
   ["sleep", "Sleep"],
   ["fitness", "Fitness"],
   ["body-composition", "Body Composition"],
@@ -50,11 +51,11 @@ export function MemberNav({ memberId }: { memberId: string }) {
                 href={href}
                 aria-current={active ? "page" : undefined}
                 className={cx(
-                  "flex min-h-10 items-center whitespace-nowrap rounded-lg px-3 text-sm lg:min-h-0 lg:py-1.5",
+                  "flex min-h-10 items-center gap-2 whitespace-nowrap rounded-lg px-3 text-sm lg:min-h-0 lg:py-1.5",
                   active ? "bg-accent-soft font-medium text-accent" : "text-ink-2 hover:bg-surface-2 hover:text-ink",
                 )}
               >
-                {label}
+                {label}<LinkSpinner />
               </Link>
             </li>
           );

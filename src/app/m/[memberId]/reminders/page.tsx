@@ -32,9 +32,9 @@ export default async function RemindersPage({ params }: { params: Promise<{ memb
 
   return (
     <div className="space-y-4">
-      <Card title="Reminders">
+      <Card title="Reminders & Due Dates">
         <p className="mb-3 text-sm text-ink-2">
-          Say when an exam is due and it appears here, and on the Overview from two months before. Booked exams and preventive care with a
+          Say when an exam, lab test or doctor&apos;s appointment is due and it appears here, and on the Overview from two months before. Booked exams and preventive care with a
           due date are included.
         </p>
         {canWrite && <AddReminder people={[{ id: subject.id, display_name: subject.display_name }]} suggestions={reminderSuggestions(requestedExams)} />}

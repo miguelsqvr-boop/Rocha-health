@@ -8,11 +8,12 @@ import { Card, EmptyState, PageHeader } from "@/components/ui";
 import { AddReminder } from "@/components/client/ReminderForms";
 import { DueExamList } from "@/components/member/DueExams";
 
-export const metadata: Metadata = { title: "Reminders" };
+export const metadata: Metadata = { title: "Reminders & Due Dates" };
 
 /** When everyone's exams are due, by date. */
-export default async function FamilyRemindersPage() {
+export default async function FamilyRemindersPage({ searchParams }: { searchParams: Promise<{ add?: string }> }) {
   await requireSuperAdmin();
+  const { add } = await searchParams;
   const supabase = await createSupabaseServerClient();
   const [snapshots, requests] = await Promise.all([familySnapshot(supabase), examRequests(supabase)]);
   const rows = familyDueExams(snapshots);
@@ -22,12 +23,13 @@ export default async function FamilyRemindersPage() {
   return (
     <>
       <PageHeader
-        title="Reminders"
-        subtitle="When everyone's exams are due, soonest first: the dates you set, booked exams, and preventive care worked out from the records."
+        title="Reminders & Due Dates"
+        subtitle="When everyone's exams, lab tests and appointments are due, soonest first: the dates you set, booked exams, and preventive care worked out from the records."
       />
       <div className="space-y-4">
-        <Card title="Say when an exam is due">
+        <Card title="Say when an exam, lab test or doctor's appointment is due">
           <AddReminder
+            startOpen={Boolean(add)}
             people={snapshots.map(({ member }) => ({ id: member.id, display_name: member.display_name }))}
             suggestions={reminderSuggestions(requests.flatMap((r) => r.requested_exams))}
           />

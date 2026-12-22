@@ -83,3 +83,11 @@ export interface DiscardedDuplicate {
   duplicate: DuplicateNotice;
   message: string;
 }
+
+/**
+ * Reading starts right after the upload and is cut off after 5 minutes: an
+ * unread document older than that isn't being read, it has to be started.
+ */
+export function isBeingRead(doc: { status: string; created_at: string }, now = Date.now()): boolean {
+  return doc.status === "processing" && now - Date.parse(doc.created_at) < 5 * 60_000;
+}

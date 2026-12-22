@@ -1,5 +1,6 @@
 import "server-only";
 import type { ServerSupabase } from "@/lib/supabase/server";
+import { completeRemindersOf } from "@/lib/data/reminders";
 import { env } from "@/lib/env";
 import { possibleResultPairs } from "@/lib/domain/exams";
 import { documentTypeInfo } from "@/lib/domain/taxonomy";
@@ -87,6 +88,7 @@ export async function linkExamResults(
     for (const [docId, ids] of byDoc) {
       const { error } = await supabase.rpc("link_exam_results", { p_exam_ids: ids, p_document_id: docId, p_automatic: true });
       if (error) continue;
+      await completeRemindersOf(supabase, ids);
       const doc = docs.find((d) => d.id === docId)!;
       for (const id of ids) {
         linked.push({

@@ -1,6 +1,5 @@
 import Link from "next/link";
-import { examTypeLabel } from "@/lib/domain/exams";
-import { describeDue, describeRepeat, type DueExam } from "@/lib/domain/reminders";
+import { describeDue, describeRepeat, reminderTypeLabel, type DueExam } from "@/lib/domain/reminders";
 import { formatDate } from "@/lib/format";
 import { Avatar, Badge } from "@/components/ui";
 import { ReminderActions } from "@/components/client/ReminderForms";
@@ -18,7 +17,7 @@ function detail(item: DueExam): string {
   if (item.kind === "preventive") return `Preventive care · last done ${formatDate(item.lastDone)}`;
   const { exam_type, repeat_months, last_done_on, notes } = item.reminder;
   return [
-    exam_type !== "other" && examTypeLabel(exam_type) !== item.title && examTypeLabel(exam_type), describeRepeat(repeat_months), last_done_on && `last done ${formatDate(last_done_on)}`, notes && `“${notes}”`,
+    exam_type !== "other" && reminderTypeLabel(exam_type) !== item.title && reminderTypeLabel(exam_type), describeRepeat(repeat_months), last_done_on && `last done ${formatDate(last_done_on)}`, notes && `“${notes}”`,
   ].filter(Boolean).join(" · ");
 }
 

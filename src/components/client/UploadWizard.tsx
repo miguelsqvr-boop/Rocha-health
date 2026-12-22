@@ -9,10 +9,11 @@ import {
   BUCKET, DOCX_MIME, isProtectedWordFile, MAX_UPLOAD_BYTES as MAX_BYTES, PROTECTED_WORD_MESSAGE, sha256Hex, UPLOAD_ACCEPT, UPLOAD_TYPES_LABEL, uploadMimeType,
 } from "@/lib/documents/file-types";
 import { createSupabaseBrowserClient } from "@/lib/supabase/browser";
-import { Avatar, Badge, buttonClass, cx } from "@/components/ui";
+import { Avatar, Badge, buttonClass, cx, Spinner } from "@/components/ui";
 import { callApi } from "./api";
 import { combinePhotos, groupPhotoFiles, isPhoto, lightPhoto } from "./photos";
 import { ReviewForm } from "./ReviewForm";
+import { Elapsed } from "./Pending";
 
 interface MemberCard {
   id: string;
@@ -101,6 +102,8 @@ export function UploadWizard({ members, allowAuto, lockedMemberId, manualReviewP
       return update(item.key, { key: item.key, file: item.file, state: "duplicate", message, href: duplicate.href });
     }
     update(item.key, { key: item.key, file: item.file, state: "review", documentId, review: processed.data });
+    // Open it by itself, unless another one is being reviewed.
+    setOpenKey((open) => open ?? item.key);
   }
 
   const queuedItem = (file: File) => ({ key: `${file.name}-${file.size}-${Math.random()}`, file, state: "queued" as const });
@@ -154,6 +157,8 @@ export function UploadWizard({ members, allowAuto, lockedMemberId, manualReviewP
 
   const selectedName = target === "auto" ? "the person named on each document" : members.find((m) => m.id === target)?.display_name;
   const active = items.filter((i) => i.state !== "removed");
+  const ready = items.filter((i) => i.state === "review").length;
+  const reading = items.filter((i) => i.state === "queued" || i.state === "sorting" || i.state === "uploading" || i.state === "reading").length;
 
   if (!target) {
     return (
@@ -220,10 +225,22 @@ export function UploadWizard({ members, allowAuto, lockedMemberId, manualReviewP
         </div>
       )}
 
+      {active.length > 0 && (reading > 0 || ready > 0) && (
+        <div role="status" className={cx("rounded-2xl border-2 p-4 text-sm text-ink", ready > 0 ? "border-warning bg-warning/10" : "border-accent bg-accent-soft")}>
+          {ready > 0 && <p><strong>{ready} ready for your review.</strong> Check {ready === 1 ? "it" : "each one"} below and press <strong>Save &amp; Organize</strong>.</p>}
+          {reading > 0 && (
+            <p className="flex items-center gap-2">
+              <span className="text-accent"><Spinner /></span>
+              {reading === 1 ? "1 document is" : `${reading} documents are`} being read. The review opens here by itself.
+            </p>
+          )}
+        </div>
+      )}
+
       {active.length > 0 && (
         <ul className="space-y-3">
           {active.map((item) => (
-            <li key={item.key} className="rounded-2xl border border-border bg-surface p-4">
+            <li key={item.key} id={`upload-${item.key}`} className={cx("scroll-mt-20 rounded-2xl border bg-surface p-4", item.state === "review" ? "border-warning" : "border-border")}>
               <ItemHeader item={item} members={members} manualReviewPath={manualReviewPath} open={openKey === item.key} onToggle={() => setOpenKey(openKey === item.key ? null : item.key)} />
               {combined[item.key] && (item.state === "review" || item.state === "reading" || item.state === "uploading") && (
                 <p className="mt-1 text-xs text-ink-2">
@@ -239,10 +256,13 @@ export function UploadWizard({ members, allowAuto, lockedMemberId, manualReviewP
                     onSaved={({ memberName, title, outOfRange }) => {
                       const flagged = outOfRange === 0 ? "" : ` · ⚠ ${outOfRange} result${outOfRange === 1 ? "" : "s"} outside the reference range`;
                       update(item.key, { key: item.key, file: item.file, state: "saved", documentId: item.documentId, summary: `${memberName} — ${title}${flagged}` });
-                      setOpenKey(null);
+                      // Straight on to the next one that is ready.
+                      const next = items.find((i) => i.state === "review" && i.key !== item.key)?.key ?? null;
+                      setOpenKey(next);
+                      requestAnimationFrame(() => document.getElementById(`upload-${next ?? item.key}`)?.scrollIntoView({ block: "start" }));
                       router.refresh();
                     }}
-                    onCancelled={() => update(item.key, { key: item.key, file: item.file, state: "removed" })}
+                    onCancelled={() => { update(item.key, { key: item.key, file: item.file, state: "removed" }); setOpenKey(null); }}
                   />
                 </div>
               )}
@@ -260,9 +280,9 @@ function ItemHeader({ item, members, manualReviewPath, open, onToggle }: { item:
   if (item.state === "queued" || item.state === "sorting" || item.state === "uploading" || item.state === "reading") {
     return (
       <div className="flex items-center gap-3 text-sm">
-        <span className="h-3 w-3 animate-pulse rounded-full bg-accent" aria-hidden />
+        <span className="text-accent"><Spinner /></span>
         <span className="text-ink">{name}</span>
-        <span className="ml-auto text-ink-2">{item.state === "queued" ? "Waiting…" : item.state === "sorting" ? "Checking which photos belong together…" : item.state === "uploading" ? "Uploading securely…" : "Reading and identifying…"}</span>
+        <span className="ml-auto text-ink-2">{item.state === "queued" ? "Waiting…" : item.state === "sorting" ? "Checking which photos belong together…" : item.state === "uploading" ? "Uploading securely…" : <>Reading and identifying… <Elapsed key={item.documentId} /></>}</span>
       </div>
     );
   }
@@ -316,7 +336,7 @@ function ItemHeader({ item, members, manualReviewPath, open, onToggle }: { item:
       </div>
       <span className="ml-auto flex items-center gap-2">
         {identityStatus === "match" ? <Badge tone="good">✓ Identity matches</Badge> : <Badge tone="serious">⚠ Check identity</Badge>}
-        <span className={buttonClass.secondary}>{open ? "Close" : "Review & save"}</span>
+        <span className={open ? buttonClass.secondary : buttonClass.primary}>{open ? "Close" : "Review & save"}</span>
       </span>
     </button>
   );

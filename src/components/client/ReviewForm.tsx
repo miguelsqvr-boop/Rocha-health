@@ -7,8 +7,10 @@ import { buildFilingPath, DOCUMENT_TYPE_CODES, DOCUMENT_TYPES, documentTypeInfo 
 import { parseNumeric } from "@/lib/domain/biomarkers";
 import { formatDate, formatRange } from "@/lib/format";
 import { isFutureDate } from "@/lib/validation";
-import { buttonClass, inputClass, OriginalFileLinks } from "@/components/ui";
+import { buttonClass, inputClass, OriginalFileLinks, Spinner } from "@/components/ui";
 import { callApi } from "./api";
+import { reminderFromDocument } from "@/lib/domain/reminders";
+import { DueDateFields } from "./ReminderForms";
 import { DoctorFields, ExamListEditor, cleanExams } from "./ExamFields";
 
 const RESULT_ROW_COLUMNS = "sm:grid-cols-[minmax(0,2fr)_6rem_6rem_minmax(0,1.5fr)_auto_auto]";
@@ -46,7 +48,11 @@ export function ReviewForm({ review, selectedMemberId, onSaved, onCancelled }: P
   const [results, setResults] = useState<ReviewResult[]>(() =>
     [...(extraction?.results ?? [])].sort((a, b) => Number(b.confidence === "needs_review") - Number(a.confidence === "needs_review")),
   );
+  // Optional: when the next one is due.
+  const [nextDue, setNextDue] = useState("");
+  const [nextRepeat, setNextRepeat] = useState("");
   const [saving, setSaving] = useState(false);
+  const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const check = memberId ? identity?.by_member[memberId] : undefined;
@@ -82,11 +88,20 @@ export function ReviewForm({ review, selectedMemberId, onSaved, onCancelled }: P
       specialty: specialty || null,
       requestedExams: isExamRequest ? cleanExams(exams) : [],
     });
-    setSaving(false);
+    if (result.ok && nextDue && !isExamRequest) {
+      const next = reminderFromDocument(documentType, title);
+      const reminder = await callApi("POST", `/api/members/${targetId}/reminders`, {
+        title: next.title.slice(0, 200), examType: next.exam_type, dueOn: nextDue, repeatMonths: nextRepeat ? Number(nextRepeat) : null, notes: null,
+      });
+      if (!reminder.ok) window.alert("The document is saved, but its next due date isn't. Set it under Reminders & Due Dates.");
+    }
     if (result.ok) {
+      // The button stays busy ("Saved") until the next screen replaces it.
+      setSaved(true);
       const outOfRange = results.filter((r) => r.flag && r.flag !== "normal").length;
       return onSaved({ memberName: nameOf(targetId)?.display_name ?? "", title, outOfRange });
     }
+    setSaving(false);
     if (result.status === 409 && result.data.detail?.code === "identity_confirmation_required") {
       setError("Please confirm who this document belongs to before saving.");
     } else {
@@ -190,12 +205,12 @@ export function ReviewForm({ review, selectedMemberId, onSaved, onCancelled }: P
           <div className="mt-3 flex flex-wrap gap-2">
             {selected && (
               <button type="button" disabled={saving} className={buttonClass.secondary} onClick={() => save(selected.id, true)}>
-                Assign to {selected.display_name}
+                {saving && <Spinner />}Assign to {selected.display_name}
               </button>
             )}
             {suggested && (
               <button type="button" disabled={saving} className={buttonClass.primary} onClick={() => save(suggested.id, identity?.by_member[suggested.id]?.status !== "match")}>
-                Assign to {suggested.display_name}
+                {saving && <Spinner />}Assign to {suggested.display_name}
               </button>
             )}
             <button type="button" className={buttonClass.secondary} onClick={cancel}>Cancel</button>
@@ -265,7 +280,25 @@ export function ReviewForm({ review, selectedMemberId, onSaved, onCancelled }: P
       </p>
       {extraction?.summary && <p className="text-sm text-ink-2">{extraction.summary}</p>}
 
-      {isExamRequest && <ExamListEditor exams={exams} onChange={setExams} />}
+      {isExamRequest ? (
+        <>
+          <ExamListEditor exams={exams} onChange={setExams} />
+          <p className="text-sm text-ink-2">Once saved, you can set a due date for each exam under Exam Requests.</p>
+        </>
+      ) : (
+        <fieldset className="rounded-xl border border-border p-3 text-sm">
+          <legend className="px-1 font-medium text-ink">When is the next one due? <span className="font-normal text-ink-2">(optional)</span></legend>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <DueDateFields
+              label="Next due on" dueOn={nextDue} repeat={nextRepeat}
+              onChange={(patch) => {
+                if (patch.dueOn !== undefined) setNextDue(patch.dueOn);
+                if (patch.repeat !== undefined) setNextRepeat(patch.repeat);
+              }}
+            />
+          </div>
+        </fieldset>
+      )}
 
       {/* Results */}
       {results.length > 0 && (
@@ -327,7 +360,7 @@ export function ReviewForm({ review, selectedMemberId, onSaved, onCancelled }: P
             className={buttonClass.primary}
             onClick={() => memberId && save(memberId, status !== "match")}
           >
-            {saving ? "Saving…" : "Save & Organize"}
+            {saved ? "✓ Saved" : saving ? <><Spinner />Saving…</> : "Save & Organize"}
           </button>
           {status === "match" && <button type="button" className={buttonClass.secondary} onClick={cancel}>Remove upload</button>}
         </div>

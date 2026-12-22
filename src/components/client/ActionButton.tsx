@@ -3,7 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useState, useTransition, type ReactNode } from "react";
 import { callApi } from "./api";
-import { buttonClass } from "@/components/ui";
+import { buttonClass, Spinner } from "@/components/ui";
 
 export function ActionButton(props: {
   method: "POST" | "PATCH" | "DELETE";
@@ -14,6 +14,8 @@ export function ActionButton(props: {
   variant?: keyof typeof buttonClass;
   className?: string;
   successMessage?: string;
+  /** What the button says while it works. */
+  pendingLabel?: ReactNode;
 }) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
@@ -40,7 +42,7 @@ export function ActionButton(props: {
   return (
     <span className="inline-flex flex-col gap-1">
       <button type="button" onClick={run} disabled={pending || busy} className={props.className ?? buttonClass[props.variant ?? "secondary"]}>
-        {props.children}
+        {pending || busy ? <><Spinner />{props.pendingLabel ?? props.children}</> : props.children}
       </button>
       {message && <span role="status" className={message.ok ? "text-xs text-good-ink" : "text-xs text-critical-ink"}>{message.text}</span>}
     </span>

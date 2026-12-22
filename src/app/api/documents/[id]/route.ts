@@ -1,12 +1,12 @@
 import { json, readJson, route, throwIfDbError } from "@/lib/api";
-import { BUCKET, documentReview } from "@/lib/documents/pipeline";
+import { BUCKET, documentReview, loadDocument } from "@/lib/documents/pipeline";
 import { z } from "zod";
 
 type Ctx = { params: Promise<{ id: string }> };
 
 export const GET = route({ mutates: false }, async ({ supabase, viewer }, _request: Request, { params }: Ctx) => {
   const { id } = await params;
-  return json(await documentReview(supabase, viewer, id));
+  return json(await documentReview(supabase, viewer, await loadDocument(supabase, id)));
 });
 
 /**
