@@ -1,7 +1,8 @@
 // Name normalisation shared by identity and biomarker matching.
 
 const HONORIFICS = new Set([
-  "sr", "sra", "dr", "dra", "mr", "mrs", "ms", "miss", "mx", "exmo", "exma", "eng", "prof",
+  "sr", "sra", "dr", "dra", "mr", "mrs", "ms", "miss", "mx", "exmo", "exma", "exm", "eng", "prof",
+  "senhor", "senhora",
 ]);
 
 /** Lower-case, strip accents and punctuation, collapse whitespace. */

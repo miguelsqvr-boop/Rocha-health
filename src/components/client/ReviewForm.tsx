@@ -17,8 +17,7 @@ interface Props {
   review: DocumentReview;
   /** Member chosen in "Who is this for?" (null = let AI identify). */
   selectedMemberId: string | null;
-  /** linked: requested exams this document was found to report (marked done). */
-  onSaved: (summary: { memberName: string; title: string; outOfRange: number; linked: string[] }) => void;
+  onSaved: (summary: { memberName: string; title: string; outOfRange: number }) => void;
   onCancelled?: () => void;
 }
 
@@ -33,7 +32,7 @@ export function ReviewForm({ review, selectedMemberId, onSaved, onCancelled }: P
   const candidates = review.candidates;
   const nameOf = (id: string | null) => candidates.find((c) => c.id === id);
 
-  const initialMember = selectedMemberId ?? identity?.suggested_member_id ?? (candidates.length === 1 ? candidates[0].id : null);
+  const initialMember = selectedMemberId ?? identity?.suggested_member_id ?? identity?.likely_member_id ?? (candidates.length === 1 ? candidates[0].id : null);
   const [memberId, setMemberId] = useState<string | null>(initialMember);
   const [acknowledged, setAcknowledged] = useState(false);
   const [documentType, setDocumentType] = useState(review.document_type ?? "other");
@@ -71,7 +70,7 @@ export function ReviewForm({ review, selectedMemberId, onSaved, onCancelled }: P
     }
     setSaving(true);
     setError(null);
-    const result = await callApi<{ linked?: { exam_name: string }[] }>("POST", `/api/documents/${review.id}/confirm`, {
+    const result = await callApi("POST", `/api/documents/${review.id}/confirm`, {
       memberId: targetId,
       acknowledgeIdentity: acknowledge,
       documentType,
@@ -86,8 +85,7 @@ export function ReviewForm({ review, selectedMemberId, onSaved, onCancelled }: P
     setSaving(false);
     if (result.ok) {
       const outOfRange = results.filter((r) => r.flag && r.flag !== "normal").length;
-      const linked = (result.data.linked ?? []).map((l) => l.exam_name);
-      return onSaved({ memberName: nameOf(targetId)?.display_name ?? "", title, outOfRange, linked });
+      return onSaved({ memberName: nameOf(targetId)?.display_name ?? "", title, outOfRange });
     }
     if (result.status === 409 && result.data.detail?.code === "identity_confirmation_required") {
       setError("Please confirm who this document belongs to before saving.");
@@ -173,7 +171,7 @@ export function ReviewForm({ review, selectedMemberId, onSaved, onCancelled }: P
           </p>
           <div className="mt-2 grid gap-2 text-sm sm:grid-cols-2">
             <div>
-              <p className="text-ink-2">You selected</p>
+              <p className="text-ink-2">{memberId && !selectedMemberId && memberId === identity?.likely_member_id ? "Most likely" : "You selected"}</p>
               <p className="font-medium text-ink">{selected ? selected.legal_name ?? selected.display_name : "No one yet"}</p>
             </div>
             <div>

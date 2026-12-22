@@ -32,13 +32,24 @@ export interface MemberIdentityCheck {
   /** The profile name the document was compared against. */
   comparedName: string;
   /** Set when a family name rule decided the name, e.g. "Graça" is "Gracinha". */
-  rule?: { printed: string; known: string };
+  rule?: {
+    printed: string;
+    known: string;
+    /** None of the surnames printed is recorded in the profile, so a person has to confirm. */
+    otherSurname?: boolean;
+  };
 }
 
 export interface IdentityAssessment {
   extracted: ExtractedIdentity;
   /** Set only when exactly one member is a confident match. */
   suggested_member_id: string | null;
+  /**
+   * Set when nobody is a confident match but a family name rule points at one
+   * person ("Graça" with a surname or date of birth that differs from
+   * Gracinha's profile). Shown first in the review; a person has to confirm.
+   */
+  likely_member_id?: string | null;
   by_member: Record<string, MemberIdentityCheck>;
 }
 
@@ -102,33 +113,50 @@ export function compareNames(printed: string, profileName: string): NameAgreemen
 }
 
 /**
- * The family rule for a name's given name. Only the first name counts, or the
- * second after "Maria" ("Maria da Graça"): Graça is also a surname, and "João
- * Graça" is someone else. "D." / "Dona" in front is a title.
+ * The family rule a name falls under, whether that is its given name (the
+ * first, or the second after "Maria"), and its other names. "D." / "Dona" in
+ * front is a title.
  */
-function givenNameRule(all: string[]): { rule: NameRule; rest: string[] } | null {
+function findNameRule(all: string[]): { rule: NameRule; first: boolean; others: string[] } | null {
   const tokens = all[0] === "d" || all[0] === "dona" ? all.slice(1) : all;
-  const at = tokens[0] === "maria" && nameRule(tokens[1]) ? 1 : 0;
-  const rule = nameRule(tokens[at]);
-  return rule && { rule, rest: tokens.slice(at + 1) };
+  const at = tokens.findIndex((token) => nameRule(token));
+  if (at < 0) return null;
+  const before = tokens.slice(0, at);
+  return {
+    rule: nameRule(tokens[at])!,
+    // "Mª da Graça", "M.a da Graça" are Maria too.
+    first: before.length === 0 || ["maria", "m", "ma", "m a"].includes(before.join(" ")),
+    others: [...before, ...tokens.slice(at + 1)].filter((token) => token !== "maria"),
+  };
 }
 
 /**
- * Family rules (NAME_RULES): a document for "Graça" belongs to Gracinha. Every
- * surname printed must still be one of hers, when her profile records any, so
- * another Graça is not taken for her.
+ * Family rules (NAME_RULES): a document for "Graça" belongs to Gracinha. When
+ * none of the surnames printed is in her profile it is still most likely
+ * hers, but a person has to confirm (otherSurname). Graça is also a surname:
+ * after another name it only counts when every other name is one of hers
+ * ("ROCHA SILVA GRAÇA", printed surname first), so "João Graça" doesn't.
  */
 function ruleAgreement(printed: string, profileNames: string[]): MemberIdentityCheck["rule"] | null {
-  const doc = givenNameRule(significant(nameTokens(printed)));
+  const doc = findNameRule(significant(nameTokens(printed)));
   if (!doc) return null;
-  const profiles = profileNames.map((name) => significant(nameTokens(name)));
-  if (!profiles.some((tokens) => givenNameRule(tokens)?.rule === doc.rule)) return null;
-  const surnames = profiles.flatMap((tokens) => givenNameRule(tokens)?.rest ?? tokens.slice(1));
+  const profiles = profileNames.map((name) => {
+    const tokens = significant(nameTokens(name));
+    const found = findNameRule(tokens);
+    return found?.first ? { rule: found.rule, surnames: found.others } : { rule: null, surnames: tokens.slice(1) };
+  });
+  if (!profiles.some((profile) => profile.rule === doc.rule)) return null;
+  const surnames = profiles.flatMap((profile) => profile.surnames);
   const isHers = (token: string) => surnames.some((s) => s === token || (token.length === 1 && s.startsWith(token)));
-  if (surnames.length > 0 && !doc.rest.every(isHers)) return null;
-  const printedToken = significant(nameTokens(printed)).find((token) => nameRule(token) === doc.rule);
+  if (!doc.first && !doc.others.every(isHers)) return null;
+  const printedToken = nameTokens(printed).find((token) => nameRule(token) === doc.rule);
   const names = [doc.rule.known, ...doc.rule.alsoPrinted];
-  return { printed: names.find((name) => nameTokens(name)[0] === printedToken) ?? doc.rule.known, known: doc.rule.known };
+  const otherSurname = surnames.length > 0 && doc.others.length > 0 && !doc.others.some(isHers);
+  return {
+    printed: names.find((name) => nameTokens(name)[0] === printedToken) ?? doc.rule.known,
+    known: doc.rule.known,
+    ...(otherSurname && { otherSurname }),
+  };
 }
 
 function rankName(a: NameAgreement): number {
@@ -158,7 +186,7 @@ function checkMember(extracted: ExtractedIdentity, candidate: IdentityCandidate)
     }
     const byRule = name === "full" ? null : ruleAgreement(extracted.patientName, profileNames);
     if (byRule) {
-      name = "full";
+      name = byRule.otherSurname ? "partial" : "full";
       rule = byRule;
     }
   }
@@ -189,9 +217,12 @@ export function assessIdentity(
   if (matches.length > 1) {
     for (const [, check] of matches) check.status = "uncertain";
   }
+  const suggested = matches.length === 1 ? matches[0][0] : null;
+  const byRule = Object.entries(byMember).filter(([, c]) => c.rule);
   return {
     extracted,
-    suggested_member_id: matches.length === 1 ? matches[0][0] : null,
+    suggested_member_id: suggested,
+    likely_member_id: !suggested && byRule.length === 1 ? byRule[0][0] : null,
     by_member: byMember,
   };
 }
@@ -204,11 +235,15 @@ export function describeCheck(check: MemberIdentityCheck | undefined): { ok: boo
     const byRule = check.rule && check.rule.printed !== check.rule.known;
     lines.push({ ok: true, text: byRule ? `Patient name matches (${check.rule!.printed} is ${check.rule!.known})` : "Patient name matches" });
   }
+  else if (check.rule?.otherSurname) {
+    const { printed, known } = check.rule;
+    lines.push({ ok: false, text: `${printed === known ? `${known}'s name` : `${printed} is ${known}`}, but the surname on the document isn't in ${known}'s profile` });
+  }
   else if (check.name === "partial") lines.push({ ok: false, text: "Patient name only partly matches" });
   else if (check.name === "none") lines.push({ ok: false, text: "Patient name is different" });
   else lines.push({ ok: false, text: "No patient name found on the document" });
   if (check.dateOfBirth === "match") lines.push({ ok: true, text: "Date of birth matches" });
-  else if (check.dateOfBirth === "mismatch") lines.push({ ok: false, text: "Date of birth is different" });
+  else if (check.dateOfBirth === "mismatch") lines.push({ ok: false, text: "Date of birth is different from the one in the profile" });
   else lines.push({ ok: false, text: "Date of birth could not be compared" });
   return lines;
 }

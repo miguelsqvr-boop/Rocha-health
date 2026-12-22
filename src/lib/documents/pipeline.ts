@@ -3,7 +3,7 @@ import { ApiError, throwIfDbError } from "@/lib/api";
 import type { ServerSupabase } from "@/lib/supabase/server";
 import type { Viewer } from "@/lib/auth/viewer";
 import { extractDocument, ExtractionError, EXTRACTION_MODEL } from "@/lib/ai/extract";
-import { assessIdentity, type IdentityAssessment } from "@/lib/domain/identity";
+import { assessIdentity, type ExtractedIdentity, type IdentityAssessment } from "@/lib/domain/identity";
 import { buildBiomarkerIndex, computeFlag, effectiveRange, parseNumeric, resultConfidence } from "@/lib/domain/biomarkers";
 import { categoryForType, documentTypeInfo, isDocumentType } from "@/lib/domain/taxonomy";
 import { isExamType, isSpecialty } from "@/lib/domain/exams";
@@ -30,6 +30,56 @@ function isoOrNull(value: string | null | undefined): string | null {
 async function fileableMembers(supabase: ServerSupabase, viewer: Viewer): Promise<MemberRow[]> {
   const members = await listMembers(supabase);
   return viewer.isSuperAdmin ? members.filter((m) => m.status !== "deactivated") : members.filter((m) => m.id === viewer.member?.id);
+}
+
+/** Who a document's printed name and date of birth point to, by today's name rules and profiles. */
+export function identityFor(extracted: ExtractedIdentity, members: MemberRow[]): IdentityAssessment {
+  return assessIdentity(
+    extracted,
+    members.map((m) => ({
+      id: m.id,
+      displayName: m.display_name,
+      legalName: m.legal_name,
+      aliases: m.name_aliases ?? [],
+      dateOfBirth: m.date_of_birth,
+    })),
+  );
+}
+
+/**
+ * The identity check of a document waiting for review, made again from what
+ * was read, so a new name rule or a corrected profile counts without reading
+ * the file again. Null when the document hasn't been read.
+ */
+function pendingIdentity(doc: LoadedDocument, members: MemberRow[]): IdentityAssessment | null {
+  if (doc.status !== "ready_for_review" || !doc.extraction) return doc.identity_assessment;
+  return identityFor({ patientName: doc.extraction.patient_name, dateOfBirth: doc.extraction.patient_date_of_birth }, members);
+}
+
+/**
+ * Stores the current identity check before a document is filed: the database
+ * decides from the stored one whether a person has to confirm the owner.
+ */
+export async function refreshIdentity(supabase: ServerSupabase, viewer: Viewer, documentId: string): Promise<void> {
+  const [doc, members] = await Promise.all([loadDocument(supabase, documentId), fileableMembers(supabase, viewer)]);
+  if (doc.status !== "ready_for_review" || !doc.extraction) return;
+  const identity = pendingIdentity(doc, members)!;
+  const statuses = (a: IdentityAssessment | null) =>
+    JSON.stringify(Object.entries(a?.by_member ?? {}).map(([id, check]) => `${id}:${check.status}`).sort());
+  if (statuses(identity) === statuses(doc.identity_assessment)) return;
+  const { error } = await supabase.rpc("record_document_extraction", {
+    p_document_id: doc.id,
+    p_extraction: doc.extraction,
+    p_identity_assessment: identity,
+    p_document_type: doc.document_type,
+    p_title: doc.title,
+    p_document_date: doc.document_date,
+    p_provider: doc.provider,
+    p_category: doc.category,
+    p_patient_name: doc.extracted_patient_name,
+    p_patient_date_of_birth: doc.extracted_date_of_birth,
+  });
+  throwIfDbError(error);
 }
 
 export async function loadDocument(supabase: ServerSupabase, documentId: string) {
@@ -150,7 +200,7 @@ export async function documentReview(supabase: ServerSupabase, viewer: Viewer, d
     provider: doc.provider,
     processing_error: doc.processing_error,
     extraction: doc.extraction,
-    identity: doc.identity_assessment,
+    identity: pendingIdentity(doc, candidates),
     candidates: candidates.map((m) => ({ id: m.id, display_name: m.display_name, legal_name: m.legal_name })),
     duplicate: duplicate ? await duplicateNotice(supabase, viewer, duplicate) : null,
   };
@@ -232,15 +282,9 @@ export async function processDocument(supabase: ServerSupabase, viewer: Viewer, 
     });
 
     const candidates = await fileableMembers(supabase, viewer);
-    const identity = assessIdentity(
+    const identity = identityFor(
       { patientName: extraction.patient_name, dateOfBirth: isoOrNull(extraction.patient_date_of_birth) },
-      candidates.map((m) => ({
-        id: m.id,
-        displayName: m.display_name,
-        legalName: m.legal_name,
-        aliases: m.name_aliases ?? [],
-        dateOfBirth: m.date_of_birth,
-      })),
+      candidates,
     );
 
     const stored: StoredExtraction = {

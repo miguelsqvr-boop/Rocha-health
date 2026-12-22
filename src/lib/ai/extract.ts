@@ -57,7 +57,7 @@ function systemPrompt(biomarkers: BiomarkerDefinition[]): string {
 
 The family files documents from many countries and languages (often Portuguese). Transcribe what is printed; do not interpret, diagnose or add advice.
 
-Patient identity matters: the app uses patient_name and patient_date_of_birth to make sure a document is filed under the right family member. Copy them exactly as printed. If they are not on the document, return null rather than guessing.
+Patient identity matters: the app uses patient_name and patient_date_of_birth to make sure a document is filed under the right family member. Copy them exactly as printed. If they are not on the document, return null rather than guessing. A file can be several photos of one document, one per page: read them together, and list a result once when two photos show the same line. If its pages name different patients, return null for both.
 
 Dates: return YYYY-MM-DD. Portuguese and European documents write dates day-first (12/09/2026 is 12 September 2026). document_date is the date the document itself records: the sample collection, exam or procedure date, otherwise the report or issue date. Never use today's date or guess one; return null if no date is printed.
 
@@ -99,7 +99,6 @@ export async function extractDocument(input: {
     throw new ExtractionError("Document reading isn't set up yet (the Anthropic API key is missing).");
   }
   const client = new Anthropic();
-  const data = Buffer.from(input.bytes).toString("base64");
   let source;
   if (input.mimeType === DOCX_MIME) {
     // Word files go in as their text and tables.
@@ -113,14 +112,19 @@ export async function extractDocument(input: {
     }
     source = { type: "document", source: { type: "text", media_type: "text/plain", data: text } } as const;
   } else if (input.mimeType === "application/pdf") {
-    source = { type: "document", source: { type: "base64", media_type: "application/pdf", data } } as const;
+    source = { type: "document", source: { type: "base64", media_type: "application/pdf", data: Buffer.from(input.bytes).toString("base64") } } as const;
   } else {
     source = {
       type: "image",
-      source: { type: "base64", media_type: input.mimeType as "image/jpeg" | "image/png" | "image/webp" | "image/gif", data },
+      source: {
+        type: "base64",
+        media_type: input.mimeType as "image/jpeg" | "image/png" | "image/webp" | "image/gif",
+        data: Buffer.from(input.bytes).toString("base64"),
+      },
     } as const;
   }
 
+  const started = Date.now();
   let message;
   try {
     message = await client.beta.messages.parse({
@@ -145,6 +149,9 @@ export async function extractDocument(input: {
     if (error instanceof Anthropic.APIError) throw new ExtractionError("The document reader is unavailable right now. Try again shortly.");
     throw error;
   }
+
+  // How long readings take, for tuning. Nothing about the document itself.
+  console.info(`Document read in ${((Date.now() - started) / 1000).toFixed(1)}s (${message.usage.input_tokens} tokens in, ${message.usage.output_tokens} out)`);
 
   if (message.stop_reason === "refusal") throw new ExtractionError("This document could not be processed automatically.");
   if (message.stop_reason === "max_tokens") throw new ExtractionError("This document is too long to process in one go.");
