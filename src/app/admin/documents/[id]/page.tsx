@@ -18,9 +18,14 @@ import { DetailsEditor, MoveDocumentForm, ResultEditor, ReviewPanel } from "@/co
 
 export const metadata: Metadata = { title: "Document" };
 
-export default async function DocumentPage({ params }: { params: Promise<{ id: string }> }) {
+export default async function DocumentPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ copy?: string }> }) {
   const viewer = await requireSuperAdmin();
   const { id } = await params;
+  const copyNotice = (await searchParams).copy && (
+    <p role="status" className="mb-4 rounded-xl border-2 border-warning bg-warning/10 p-4 text-sm text-ink">
+      <strong>Already in the records.</strong> The document you just read is a copy of this one, so it was not added again.
+    </p>
+  );
   const supabase = await createSupabaseServerClient();
   const [doc, members] = await Promise.all([
     loadDocument(supabase, id).catch((e) => { if (e instanceof ApiError) notFound(); throw e; }),
@@ -32,13 +37,14 @@ export default async function DocumentPage({ params }: { params: Promise<{ id: s
     const review = await documentReview(supabase, viewer, doc);
     return (
       <>
+        {copyNotice}
         <PageHeader title={`Review: ${doc.original_filename}`} subtitle={`Uploaded by ${doc.uploaded_by_name ?? "—"} on ${formatDateTime(doc.created_at)}`}
           actions={
             <>
               {/* Once it has been read, the review below offers the original itself. */}
               {doc.status === "processing" && <OriginalFileLinks documentId={doc.id} className={buttonClass.secondary} />}
               {doc.status === "ready_for_review" && (
-                <ActionButton pendingLabel="Reading the document…" method="POST" url={`/api/documents/${doc.id}/process`} variant="secondary"
+                <ActionButton pendingLabel="Reading the document…" method="POST" body={review.duplicate ? { keepCopy: true } : undefined} url={`/api/documents/${doc.id}/process`} variant="secondary"
                   confirm="Read this document again? The details below will be replaced by a fresh reading.">Read again</ActionButton>
               )}
               <ActionButton method="DELETE" url={`/api/documents/${doc.id}`} variant="danger" body={{ reason: "Removed before filing" }}
@@ -81,6 +87,7 @@ export default async function DocumentPage({ params }: { params: Promise<{ id: s
     .order("sort_order");
   return (
     <>
+      {copyNotice}
       <PageHeader
         title={`${doc.title ?? documentTypeInfo(doc.document_type).label} — ${owner?.display_name ?? "—"} — ${formatDate(doc.document_date)}`}
         subtitle={[owner?.display_name, ...doc.filing_path].join(" → ")}

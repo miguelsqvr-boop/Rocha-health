@@ -2,7 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useRef, useState } from "react";
-import type { DiscardedDuplicate, DocumentReview } from "@/lib/documents/review";
+import type { DiscardedDuplicate, DocumentReview, KnownFile } from "@/lib/documents/review";
 import { documentTypeInfo } from "@/lib/domain/taxonomy";
 import { formatDate } from "@/lib/format";
 import {
@@ -22,13 +22,24 @@ interface MemberCard {
 }
 
 type Item =
-  | { key: string; file: File; state: "queued" | "sorting" | "uploading" | "reading"; documentId?: string }
+  | { key: string; file: File; state: "checking" | "queued" | "sorting" | "uploading" | "reading"; documentId?: string }
   | { key: string; file: File; state: "error"; error: string; documentId?: string }
   | { key: string; file: File; state: "review"; documentId: string; review: DocumentReview }
   | { key: string; file: File; state: "saved"; documentId: string; summary: string }
-  | { key: string; file: File; state: "duplicate"; message: string; href: string | null }
+  | { key: string; file: File; state: "duplicate"; message: string; href: string | null; canKeep?: boolean }
   | { key: string; file: File; state: "removed" };
 
+
+/** Which of these fingerprints are already in the records. When the check fails, the upload itself still refuses them. */
+async function findKnown(hashes: string[]): Promise<Map<string, KnownFile>> {
+  const known = new Map<string, KnownFile>();
+  const real = [...new Set(hashes)].filter((h) => /^[0-9a-f]{64}$/.test(h));
+  for (let i = 0; i < real.length; i += 200) {
+    const result = await callApi<{ known: KnownFile[] }>("POST", "/api/documents/check", { hashes: real.slice(i, i + 200) });
+    for (const file of result.ok ? result.data.known : []) known.set(file.hash, file);
+  }
+  return known;
+}
 
 /**
  * Upload workflow: 1 "+ Upload" → 2 who is it for (or let AI identify) →
@@ -52,7 +63,7 @@ export function UploadWizard({ members, allowAuto, lockedMemberId, manualReviewP
 
   const update = (key: string, next: Item) => setItems((list) => list.map((i) => (i.key === key ? next : i)));
 
-  async function processFile(queued: Item & { state: "queued" }, memberId: string | "auto") {
+  async function processFile(queued: Item & { state: "queued" }, memberId: string | "auto", keepCopy = false) {
     const item = { ...queued, file: await lightPhoto(queued.file) };
     const mimeType = uploadMimeType(item.file);
     if (!mimeType) {
@@ -68,14 +79,18 @@ export function UploadWizard({ members, allowAuto, lockedMemberId, manualReviewP
     // 1. Register the file (name, type, size, fingerprint): duplicates are
     //    refused here, and a private storage path is reserved for it.
     const bytes = await item.file.arrayBuffer();
+    const contentHash = await sha256Hex(bytes);
     const reserved = await callApi<{ documentId: string; storagePath: string }>("POST", "/api/documents", {
       filename: item.file.name,
       mimeType,
       size: item.file.size,
-      contentHash: await sha256Hex(bytes),
+      contentHash,
       memberId,
     });
     if (!reserved.ok) {
+      // A photo made smaller, or several made into one PDF, is only recognised now.
+      const known = (await findKnown([contentHash])).get(contentHash);
+      if (known) return update(item.key, { key: item.key, file: item.file, state: "duplicate", message: known.message, href: known.href });
       return update(item.key, { key: item.key, file: item.file, state: "error", error: reserved.data.error ?? "Upload failed." });
     }
     const { documentId, storagePath } = reserved.data;
@@ -91,7 +106,7 @@ export function UploadWizard({ members, allowAuto, lockedMemberId, manualReviewP
       return update(item.key, { key: item.key, file: item.file, state: "error", error: "The file could not be sent. Check your connection and try again." });
     }
     update(item.key, { key: item.key, file: item.file, state: "reading", documentId });
-    const processed = await callApi<DocumentReview | DiscardedDuplicate>("POST", `/api/documents/${documentId}/process`);
+    const processed = await callApi<DocumentReview | DiscardedDuplicate>("POST", `/api/documents/${documentId}/process`, keepCopy ? { keepCopy } : undefined);
     if (!processed.ok) {
       return update(item.key, { key: item.key, file: item.file, state: "error", documentId, error: processed.data.error ?? "Processing failed." });
     }
@@ -99,7 +114,7 @@ export function UploadWizard({ members, allowAuto, lockedMemberId, manualReviewP
     // server removed this copy.
     if ("discarded" in processed.data) {
       const { message, duplicate } = processed.data;
-      return update(item.key, { key: item.key, file: item.file, state: "duplicate", message, href: duplicate.href });
+      return update(item.key, { key: item.key, file: item.file, state: "duplicate", message, href: duplicate.href, canKeep: true });
     }
     update(item.key, { key: item.key, file: item.file, state: "review", documentId, review: processed.data });
     // Open it by itself, unless another one is being reviewed.
@@ -117,10 +132,34 @@ export function UploadWizard({ members, allowAuto, lockedMemberId, manualReviewP
     await Promise.all([worker(), worker(), worker()]);
   }
 
+  /**
+   * Leaves out the files that are already in the records, or were picked
+   * twice, before anything is made smaller, grouped or sent.
+   */
+  async function onlyNew(picked: (Item & { state: "checking" })[]) {
+    const seen = new Set<string>();
+    const hashes: string[] = [];
+    // One at a time: phones run out of memory with many large files open.
+    for (const item of picked) hashes.push(item.file.size > MAX_BYTES ? item.key : await item.file.arrayBuffer().then(sha256Hex, () => item.key));
+    const known = await findKnown(hashes);
+    return picked.filter((item, i) => {
+      const existing = known.get(hashes[i]);
+      const twice = seen.has(hashes[i]);
+      seen.add(hashes[i]);
+      if (!existing && !twice) return true;
+      update(item.key, {
+        key: item.key, file: item.file, state: "duplicate", href: existing?.href ?? null,
+        message: existing?.message ?? "You picked this file twice. It is added only once.",
+      });
+      return false;
+    });
+  }
+
   /** Photos picked together: those of one document become one light PDF. */
-  async function addPhotos(photos: File[], memberId: string | "auto") {
-    const sorting = photos.map((file) => ({ ...queuedItem(file), state: "sorting" as const }));
-    setItems((list) => [...list, ...sorting]);
+  async function addPhotos(picked: Item[], memberId: string | "auto") {
+    const photos = picked.map((i) => i.file);
+    const sorting = picked.map(({ key, file }) => ({ key, file, state: "sorting" as const }));
+    sorting.forEach((item) => update(item.key, item));
     const documents = await Promise.all((await groupPhotoFiles(photos)).map(async (group) => {
       if (group.length === 1) return [{ item: queuedItem(group[0]), photos: null }];
       // A photo the browser can't open: upload them separately instead.
@@ -137,10 +176,12 @@ export function UploadWizard({ members, allowAuto, lockedMemberId, manualReviewP
   async function addFiles(files: FileList | File[]) {
     if (!target) return;
     const all = Array.from(files);
-    const photos = all.filter(isPhoto);
-    const others = photos.length > 1 ? all.filter((f) => !isPhoto(f)) : all;
-    const queued = others.map(queuedItem);
-    setItems((list) => [...list, ...queued]);
+    const picked = all.map((file) => ({ ...queuedItem(file), state: "checking" as const }));
+    setItems((list) => [...list, ...picked]);
+    const added = await onlyNew(picked);
+    const photos = added.filter((i) => isPhoto(i.file));
+    const queued = (photos.length > 1 ? added.filter((i) => !isPhoto(i.file)) : added).map((i) => ({ ...i, state: "queued" as const }));
+    queued.forEach((item) => update(item.key, item));
     await Promise.all([processAll(queued, target), photos.length > 1 && addPhotos(photos, target)]);
   }
 
@@ -158,7 +199,8 @@ export function UploadWizard({ members, allowAuto, lockedMemberId, manualReviewP
   const selectedName = target === "auto" ? "the person named on each document" : members.find((m) => m.id === target)?.display_name;
   const active = items.filter((i) => i.state !== "removed");
   const ready = items.filter((i) => i.state === "review").length;
-  const reading = items.filter((i) => i.state === "queued" || i.state === "sorting" || i.state === "uploading" || i.state === "reading").length;
+  const repeated = items.filter((i) => i.state === "duplicate").length;
+  const reading = items.filter((i) => i.state === "checking" || i.state === "queued" || i.state === "sorting" || i.state === "uploading" || i.state === "reading").length;
 
   if (!target) {
     return (
@@ -225,9 +267,10 @@ export function UploadWizard({ members, allowAuto, lockedMemberId, manualReviewP
         </div>
       )}
 
-      {active.length > 0 && (reading > 0 || ready > 0) && (
-        <div role="status" className={cx("rounded-2xl border-2 p-4 text-sm text-ink", ready > 0 ? "border-warning bg-warning/10" : "border-accent bg-accent-soft")}>
+      {active.length > 0 && (reading > 0 || ready > 0 || repeated > 0) && (
+        <div role="status" className={cx("rounded-2xl border-2 p-4 text-sm text-ink", ready > 0 || repeated > 0 ? "border-warning bg-warning/10" : "border-accent bg-accent-soft")}>
           {ready > 0 && <p><strong>{ready} ready for your review.</strong> Check {ready === 1 ? "it" : "each one"} below and press <strong>Save &amp; Organize</strong>.</p>}
+          {repeated > 0 && <p><strong>{repeated} not added:</strong> {repeated === 1 ? "it was" : "they were"} already uploaded. See below.</p>}
           {reading > 0 && (
             <p className="flex items-center gap-2">
               <span className="text-accent"><Spinner /></span>
@@ -241,7 +284,7 @@ export function UploadWizard({ members, allowAuto, lockedMemberId, manualReviewP
         <ul className="space-y-3">
           {active.map((item) => (
             <li key={item.key} id={`upload-${item.key}`} className={cx("scroll-mt-20 rounded-2xl border bg-surface p-4", item.state === "review" ? "border-warning" : "border-border")}>
-              <ItemHeader item={item} members={members} manualReviewPath={manualReviewPath} open={openKey === item.key} onToggle={() => setOpenKey(openKey === item.key ? null : item.key)} />
+              <ItemHeader item={item} members={members} manualReviewPath={manualReviewPath} onKeep={() => { const queued = { key: item.key, file: item.file, state: "queued" as const }; update(item.key, queued); void processFile(queued, target, true); }} open={openKey === item.key} onToggle={() => setOpenKey(openKey === item.key ? null : item.key)} />
               {combined[item.key] && (item.state === "review" || item.state === "reading" || item.state === "uploading") && (
                 <p className="mt-1 text-xs text-ink-2">
                   {combined[item.key].length} photos of one document, kept as one PDF.{" "}
@@ -274,15 +317,15 @@ export function UploadWizard({ members, allowAuto, lockedMemberId, manualReviewP
   );
 }
 
-function ItemHeader({ item, members, manualReviewPath, open, onToggle }: { item: Item; members: MemberCard[]; manualReviewPath?: string; open: boolean; onToggle: () => void }) {
+function ItemHeader({ item, members, manualReviewPath, onKeep, open, onToggle }: { item: Item; members: MemberCard[]; manualReviewPath?: string; onKeep: () => void; open: boolean; onToggle: () => void }) {
   if (item.state === "removed") return null;
   const name = item.file.name;
-  if (item.state === "queued" || item.state === "sorting" || item.state === "uploading" || item.state === "reading") {
+  if (item.state === "checking" || item.state === "queued" || item.state === "sorting" || item.state === "uploading" || item.state === "reading") {
     return (
       <div className="flex items-center gap-3 text-sm">
         <span className="text-accent"><Spinner /></span>
         <span className="text-ink">{name}</span>
-        <span className="ml-auto text-ink-2">{item.state === "queued" ? "Waiting…" : item.state === "sorting" ? "Checking which photos belong together…" : item.state === "uploading" ? "Uploading securely…" : <>Reading and identifying… <Elapsed key={item.documentId} /></>}</span>
+        <span className="ml-auto text-ink-2">{item.state === "checking" ? "Checking it isn't already here…" : item.state === "queued" ? "Waiting…" : item.state === "sorting" ? "Checking which photos belong together…" : item.state === "uploading" ? "Uploading securely…" : <>Reading and identifying… <Elapsed key={item.documentId} /></>}</span>
       </div>
     );
   }
@@ -298,10 +341,13 @@ function ItemHeader({ item, members, manualReviewPath, open, onToggle }: { item:
   if (item.state === "duplicate") {
     return (
       <div className="flex flex-wrap items-center gap-3 text-sm">
-        <span className="text-ink-2" aria-hidden>⧉</span>
-        <span className="min-w-0 text-ink">{item.message}</span>
-        {item.href && <a className="text-accent" href={item.href}>Open it</a>}
-        <span className="ml-auto text-ink-2">{name}</span>
+        <Badge tone="warning"><span aria-hidden>⧉</span>Not added</Badge>
+        <div className="min-w-0 flex-1 basis-56">
+          <p className="break-words text-ink">{item.message}</p>
+          <p className="break-words text-xs text-ink-2">{name}</p>
+        </div>
+        {item.href && <a className={buttonClass.secondary} href={item.href} target="_blank" rel="noreferrer">Open the one you have</a>}
+        {item.canKeep && <button type="button" className="tap text-accent" onClick={onKeep}>Not the same? Add it anyway</button>}
       </div>
     );
   }

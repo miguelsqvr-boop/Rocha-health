@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { duplicateStrength, findDuplicate, resultAgreement, type DuplicateCandidate, type DuplicateSnapshot } from "./duplicates";
+import { duplicateStrength, findDuplicate, groupCopies, justReadGoes, mayBeCopy, resultAgreement, type DuplicateCandidate, type DuplicateSnapshot, type FiledCandidate } from "./duplicates";
 
 const r = (analyte_name: string, value: number | string) =>
   typeof value === "number"
@@ -58,6 +58,45 @@ describe("duplicate documents", () => {
     expect(duplicateStrength({ ...letter, provider: "CUF  descobertas" }, letter)).toBe("same_details");
     expect(duplicateStrength({ ...letter, title: "Consulta de Ortopedia" }, letter)).toBeNull();
     expect(duplicateStrength({ ...letter, patient_name: null }, letter)).toBeNull();
+  });
+
+  it("compares the files of documents without results that could be copies", () => {
+    const letter: DuplicateSnapshot = { document_date: "2026-11-30", document_type: "doctor_letter", title: "Consulta", provider: "CUF", patient_name: "Ben Rocha", results: [] };
+    expect(mayBeCopy({ ...letter, title: "Carta", provider: null }, letter)).toBe(true);
+    expect(mayBeCopy({ ...letter, patient_name: null }, letter)).toBe(true);
+    expect(mayBeCopy({ ...letter, patient_name: "Guilherme Rocha" }, letter)).toBe(false);
+    // A mammogram read once with the exam's date and once with the report's.
+    expect(mayBeCopy({ ...letter, document_date: "2026-12-10" }, letter)).toBe(true);
+    expect(mayBeCopy({ ...letter, document_date: null }, letter)).toBe(true);
+    expect(mayBeCopy({ ...letter, document_date: "2026-12-10", document_type: "mammogram" }, letter)).toBe(false);
+    expect(mayBeCopy({ ...letter, document_date: "2027-11-30" }, letter)).toBe(false);
+    expect(mayBeCopy({ ...letter, title: null, provider: null, document_type: "xray" }, { ...letter, title: null, provider: null })).toBe(false);
+    // Results settle it by themselves.
+    expect(mayBeCopy(bloodTest, { ...bloodTest, results: [] })).toBe(false);
+    expect(mayBeCopy(bloodTest, bloodTest)).toBe(false);
+    // Unless only the date disagrees.
+    expect(mayBeCopy(bloodTest, { ...bloodTest, document_date: "2026-12-02" })).toBe(true);
+    expect(mayBeCopy(bloodTest, { ...bloodTest, document_date: "2026-12-02", results: [r("Ferritina", 40), r("TSH", 1.8), r("Glicose", 92)] })).toBe(false);
+  });
+
+  it("removes exactly one of two copies read at the same time", () => {
+    const a = { id: "a", status: "ready_for_review", readAt: "2026-12-22T10:00:00Z" };
+    const b = { id: "b", status: "ready_for_review", readAt: "2026-12-22T10:00:01Z" };
+    expect([justReadGoes(a, b), justReadGoes(b, a)]).toEqual([false, true]);
+    const tie = { ...b, readAt: a.readAt };
+    expect([justReadGoes(a, tie), justReadGoes(tie, a)]).toEqual([false, true]);
+    expect(justReadGoes(a, { ...b, status: "filed" })).toBe(true);
+  });
+
+  it("groups copies and keeps the most complete one", () => {
+    const doc = (id: string, patch: Partial<FiledCandidate> = {}): FiledCandidate => ({ ...candidate({ id }), links: 0, progress: 0, ...patch });
+    const docs = [
+      doc("waiting", { status: "ready_for_review", created_at: "2026-11-01T00:00:00Z" }),
+      doc("old"), doc("linked", { links: 1, created_at: "2026-12-05T00:00:00Z" }), doc("other", { document_date: "2026-01-01" }),
+    ];
+    const groups = groupCopies(docs, (k, c) => (duplicateStrength(k, c) ? { certain: true, reason: "" } : null));
+    expect(groups.map((g) => [g.keep.id, g.copies.map((c) => c.doc.id)])).toEqual([["linked", ["old", "waiting"]]]);
+    expect(groupCopies(docs, () => null)).toEqual([]);
   });
 
   it("prefers the filed copy, then the oldest", () => {
