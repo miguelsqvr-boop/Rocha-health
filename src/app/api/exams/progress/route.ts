@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { completeRemindersOf } from "@/lib/data/reminders";
 import { ApiError, json, readJson, route, throwIfDbError } from "@/lib/api";
 import { EXAM_STATUS_CODES } from "@/lib/domain/exams";
 import { isFutureDate } from "@/lib/validation";
@@ -25,6 +26,9 @@ export const POST = route({ mutates: true }, async ({ supabase }, request: Reque
   if (input.status === "done" && input.date && isFutureDate(input.date)) {
     throw new ApiError(400, "An exam can't be done on a future date. Mark it as booked instead.");
   }
+  const { data: open } = input.status === "done"
+    ? await supabase.from("requested_exams").select("id").in("id", input.examIds).neq("status", "done")
+    : { data: [] };
   const { data, error } = await supabase.rpc("update_requested_exams", {
     p_exam_ids: input.examIds,
     p_status: input.status,
@@ -43,5 +47,6 @@ export const POST = route({ mutates: true }, async ({ supabase }, request: Reque
     });
     throwIfDbError(linkError);
   }
+  await completeRemindersOf(supabase, (open ?? []).map((e) => e.id));
   return json({ updated: data });
 });

@@ -185,10 +185,12 @@ async function duplicateNotice(supabase: ServerSupabase, viewer: Viewer, match: 
   };
 }
 
-export async function documentReview(supabase: ServerSupabase, viewer: Viewer, documentId: string): Promise<DocumentReview> {
-  const doc = await loadDocument(supabase, documentId);
-  const candidates = await fileableMembers(supabase, viewer);
-  const duplicate = doc.status === "filed" ? null : await findDuplicateOf(supabase, doc);
+/** `doc` as loadDocument returned it; `known` when its duplicate was already looked for. */
+export async function documentReview(supabase: ServerSupabase, viewer: Viewer, doc: LoadedDocument, known?: { duplicate: DuplicateMatch | null }): Promise<DocumentReview> {
+  const [candidates, duplicate] = await Promise.all([
+    fileableMembers(supabase, viewer),
+    known ? known.duplicate : doc.status === "filed" ? null : findDuplicateOf(supabase, doc),
+  ]);
   return {
     id: doc.id,
     status: doc.status,
@@ -211,9 +213,7 @@ export async function documentReview(supabase: ServerSupabase, viewer: Viewer, d
  * the same report saved again: it is removed (audited, like any deletion) and
  * the uploader is told where the original is. Weaker matches are only shown.
  */
-async function discardIfDuplicate(supabase: ServerSupabase, viewer: Viewer, documentId: string): Promise<DiscardedDuplicate | null> {
-  const doc = await loadDocument(supabase, documentId);
-  const match = await findDuplicateOf(supabase, doc);
+async function discardIfDuplicate(supabase: ServerSupabase, viewer: Viewer, doc: LoadedDocument, match: DuplicateMatch | null): Promise<DiscardedDuplicate | null> {
   if (!match || match.strength !== "same_results" || match.candidate.created_at > doc.created_at) return null;
   const notice = await duplicateNotice(supabase, viewer, match);
   const { data: storagePath, error } = await supabase.rpc("delete_document", {
@@ -236,7 +236,11 @@ export async function processDocument(supabase: ServerSupabase, viewer: Viewer, 
   if (doc.status === "filed") throw new ApiError(409, "This document has already been filed.");
 
   try {
-    const { data: file, error: downloadError } = await supabase.storage.from(BUCKET).download(doc.storage_path);
+    const [{ data: file, error: downloadError }, biomarkers, candidates] = await Promise.all([
+      supabase.storage.from(BUCKET).download(doc.storage_path),
+      listBiomarkers(supabase),
+      fileableMembers(supabase, viewer),
+    ]);
     if (downloadError || !file) throw new ExtractionError("The uploaded file could not be read back. Please upload it again.");
     const bytes = new Uint8Array(await file.arrayBuffer());
     // The browser sends the file to storage itself, after registering its size
@@ -245,7 +249,6 @@ export async function processDocument(supabase: ServerSupabase, viewer: Viewer, 
       throw new ExtractionError("The stored file doesn't match the one that was registered. Please remove it and upload it again.");
     }
 
-    const biomarkers = await listBiomarkers(supabase);
     const extraction = await extractDocument({
       bytes,
       mimeType: doc.mime_type,
@@ -281,7 +284,6 @@ export async function processDocument(supabase: ServerSupabase, viewer: Viewer, 
       };
     });
 
-    const candidates = await fileableMembers(supabase, viewer);
     const identity = identityFor(
       { patientName: extraction.patient_name, dateOfBirth: isoOrNull(extraction.patient_date_of_birth) },
       candidates,
@@ -328,5 +330,7 @@ export async function processDocument(supabase: ServerSupabase, viewer: Viewer, 
       throw error;
     }
   }
-  return (await discardIfDuplicate(supabase, viewer, documentId)) ?? documentReview(supabase, viewer, documentId);
+  const read = await loadDocument(supabase, documentId);
+  const duplicate = await findDuplicateOf(supabase, read);
+  return (await discardIfDuplicate(supabase, viewer, read, duplicate)) ?? documentReview(supabase, viewer, read, { duplicate });
 }

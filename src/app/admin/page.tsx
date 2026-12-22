@@ -5,7 +5,8 @@ import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { familyDueExams, familySnapshot } from "@/lib/data/family";
 import { formatDate, formatValue } from "@/lib/format";
 import { resultKey } from "@/lib/domain/health-summary";
-import { Avatar, Badge, ButtonLink, Card, PageHeader, StatusPill } from "@/components/ui";
+import { Avatar, Badge, ButtonLink, buttonClass, Card, PageHeader, StatusPill } from "@/components/ui";
+import { LinkSpinner } from "@/components/client/Pending";
 import { attentionLabel } from "@/components/member/NeedsAttention";
 import { DueExamList } from "@/components/member/DueExams";
 
@@ -19,7 +20,10 @@ export default async function FamilyAdminDashboard() {
     supabase.from("documents").select("id", { count: "exact", head: true }).neq("status", "filed"),
   ]);
 
-  const due = familyDueExams(snapshots).filter((r) => r.item.status !== "later");
+  const dated = familyDueExams(snapshots);
+  const due = dated.filter((r) => r.item.status !== "later");
+  // Nothing due soon: show what comes next instead.
+  const shownDue = due.length > 0 ? due.slice(0, 6) : dated.slice(0, 3);
 
   return (
     <>
@@ -29,14 +33,15 @@ export default async function FamilyAdminDashboard() {
         actions={
           <>
             <ButtonLink href="/admin/overview" variant="secondary">Family Overview</ButtonLink>
+            <ButtonLink href="/admin/reminders?add=1" variant="secondary">+ Set a due date</ButtonLink>
             <ButtonLink href="/admin/upload">+ Upload Health Document</ButtonLink>
           </>
         }
       />
       {(pending.count ?? 0) > 0 && (
-        <Link href="/admin/documents?view=review" className="mb-6 flex items-center justify-between rounded-2xl border border-warning bg-warning/10 px-5 py-3 text-sm text-ink">
+        <Link href="/admin/documents?view=review" className="mb-6 flex items-center justify-between gap-3 rounded-2xl border-2 border-warning bg-warning/10 px-5 py-3 text-sm text-ink">
           <span><strong>{pending.count}</strong> uploaded document{pending.count === 1 ? "" : "s"} waiting for your review</span>
-          <span className="text-accent">Review →</span>
+          <span className={`${buttonClass.primary} shrink-0`}><LinkSpinner />Review now</span>
         </Link>
       )}
       {snapshots.some((s) => s.attention.length > 0) && (
@@ -72,16 +77,20 @@ export default async function FamilyAdminDashboard() {
           </ul>
         </section>
       )}
-      {due.length > 0 && (
-        <Card
-          className="mb-6"
-          title={`Exams due (${due.length})`}
-          action={<Link href="/admin/reminders" className="tap text-sm text-accent">All reminders</Link>}
-        >
-          <DueExamList rows={due.slice(0, 6)} showPerson />
-          {due.length > 6 && <p className="mt-2 text-xs text-ink-2">and {due.length - 6} more</p>}
-        </Card>
-      )}
+      <Card
+        className="mb-6"
+        title={due.length > 0 ? `Due now (${due.length})` : "Exams & appointments due"}
+        action={<Link href="/admin/reminders" className="tap text-sm text-accent">All reminders</Link>}
+      >
+        {due.length === 0 && (
+          <p className="text-sm text-ink-2">
+            Nothing is due in the next two months.{" "}
+            {shownDue.length > 0 ? "Coming up:" : <Link href="/admin/reminders?add=1" className="tap text-accent">Set when an exam, lab test or appointment is due</Link>}
+          </p>
+        )}
+        {shownDue.length > 0 && <DueExamList rows={shownDue} showPerson />}
+        {due.length > 6 && <p className="mt-2 text-xs text-ink-2">and {due.length - 6} more</p>}
+      </Card>
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
         {snapshots.map(({ member, latestBloodTest, latestRecord, statuses, attention }) => (
           <Link key={member.id} href={`/m/${member.id}`} className="group block">

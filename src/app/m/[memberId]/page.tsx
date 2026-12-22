@@ -5,11 +5,12 @@ import {
 } from "@/lib/data/queries";
 import { LAB_DOMAINS, fitnessStatus, labDomainStatus, needsAttention, sleepStatus } from "@/lib/domain/health-summary";
 import { preventiveItems } from "@/lib/domain/preventive";
-import { dueExams, dueNow } from "@/lib/domain/reminders";
+import { dueExams, dueNow, reminderSuggestions } from "@/lib/domain/reminders";
 import { formatDate } from "@/lib/format";
 import { Badge, Card, EmptyState, StatusPill } from "@/components/ui";
 import { NeedsAttention } from "@/components/member/NeedsAttention";
 import { DueExamList } from "@/components/member/DueExams";
+import { AddReminder } from "@/components/client/ReminderForms";
 import { ExamStatusBadge } from "@/components/client/ExamProgress";
 import { describeProgress } from "@/lib/domain/exams";
 
@@ -43,7 +44,9 @@ export default async function MemberOverview({ params }: { params: Promise<{ mem
     completions,
   }).filter((i) => i.status !== "up_to_date");
   // Booked exams and preventive care have their own cards below.
-  const dueReminders = dueNow(dueExams({ reminders, preventive: [], requestedExams: [] }));
+  const ownReminders = dueExams({ reminders, preventive: [], requestedExams: [] });
+  const dueReminders = dueNow(ownReminders);
+  const shownReminders = dueReminders.length > 0 ? dueReminders : ownReminders.slice(0, 3);
   const base = `/m/${subject.id}`;
 
   return (
@@ -58,9 +61,17 @@ export default async function MemberOverview({ params }: { params: Promise<{ mem
         </Card>
       )}
       {results.length > 0 && <NeedsAttention items={attention} memberId={subject.id} />}
-      {dueReminders.length > 0 && (
-        <Card title={`Exams due (${dueReminders.length})`} action={<Link href={`${base}/reminders`} className="tap text-sm text-accent">All reminders</Link>}>
-          <DueExamList rows={dueReminders.map((item) => ({ item, member: subject }))} canUpdate={canWrite} />
+      {(canWrite || shownReminders.length > 0) && (
+        <Card title={dueReminders.length > 0 ? `Due now (${dueReminders.length})` : "Exams & appointments due"} action={<Link href={`${base}/reminders`} className="tap text-sm text-accent">All reminders</Link>}>
+          {dueReminders.length === 0 && (
+            <p className="mb-2 text-sm text-ink-2">No reminders due in the next two months.{shownReminders.length > 0 && " Coming up:"}</p>
+          )}
+          {shownReminders.length > 0 && <DueExamList rows={shownReminders.map((item) => ({ item, member: subject }))} canUpdate={canWrite} />}
+          {canWrite && (
+            <div className="mt-3">
+              <AddReminder people={[{ id: subject.id, display_name: subject.display_name }]} suggestions={reminderSuggestions(requests.flatMap((r) => r.requested_exams))} />
+            </div>
+          )}
         </Card>
       )}
       {openExams.length > 0 && (

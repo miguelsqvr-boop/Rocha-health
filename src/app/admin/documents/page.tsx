@@ -7,12 +7,14 @@ import { identityFor } from "@/lib/documents/pipeline";
 import { DOCUMENT_COLUMNS, type DocumentRow } from "@/lib/data/types";
 import { documentTypeInfo } from "@/lib/domain/taxonomy";
 import { formatDate } from "@/lib/format";
-import { Badge, ButtonLink, Card, EmptyState, OriginalFileLinks, PageHeader, cx, inputClass } from "@/components/ui";
+import { isBeingRead } from "@/lib/documents/review";
+import { RefreshUntilRead, ReviewLink } from "@/components/client/Pending";
+import { Badge, ButtonLink, Card, EmptyState, OriginalFileLinks, PageHeader, Spinner, cx, inputClass } from "@/components/ui";
 
 export const metadata: Metadata = { title: "Documents" };
 
 const STATUS = {
-  processing: { label: "Processing", tone: "neutral" },
+  processing: { label: "Not read yet", tone: "neutral" },
   ready_for_review: { label: "Ready to review", tone: "warning" },
   failed: { label: "Needs details", tone: "serious" },
   filed: { label: "Filed", tone: "good" },
@@ -45,6 +47,9 @@ export default async function DocumentsPage({ searchParams }: { searchParams: Pr
     })
     .filter((d) => !member || !names.has(member) || (d.member_id ?? d.seemsToBe) === member);
 
+  const pending = docs.filter((d) => d.status !== "filed");
+  const filed = docs.filter((d) => d.status === "filed");
+
   const personOf = (d: (typeof docs)[number]) => {
     if (d.member_id) return names.get(d.member_id);
     if (d.seemsToBe) return <>{names.get(d.seemsToBe)} <span className="text-ink-2">(to confirm)</span></>;
@@ -54,6 +59,34 @@ export default async function DocumentsPage({ searchParams }: { searchParams: Pr
   return (
     <>
       <PageHeader title="Documents" subtitle="Every document in the family's records." actions={<ButtonLink href="/admin/upload">+ Upload Health Document</ButtonLink>} />
+      {pending.length > 0 && (
+        <section aria-labelledby="to-review" className="mb-6 rounded-2xl border-2 border-warning bg-warning/10 p-5">
+          {pending.some((d) => isBeingRead(d)) && <RefreshUntilRead />}
+          <h2 id="to-review" className="text-base font-semibold text-ink">Waiting for your review ({pending.length})</h2>
+          <p className="mt-1 text-sm text-ink-2">Open each one, check it and save it. It then moves to its folder.</p>
+          <ul className="mt-3 space-y-2">
+            {pending.map((d, i) => (
+              <li key={d.id} className="flex flex-wrap items-center gap-3 rounded-xl border border-border bg-surface p-3 text-sm">
+                <div className="min-w-0 flex-1 basis-56">
+                  <p className="break-words font-medium text-ink">{d.title ?? (d.document_type ? documentTypeInfo(d.document_type).label : d.original_filename)}</p>
+                  <p className="break-words text-xs text-ink-2">
+                    {personOf(d)}{d.document_date && ` · ${formatDate(d.document_date)}`}{d.provider && ` · ${d.provider}`} · {d.original_filename}
+                  </p>
+                  <p className="flex gap-3 text-xs"><OriginalFileLinks documentId={d.id} /></p>
+                </div>
+                {isBeingRead(d) ? (
+                  <span role="status" className="flex items-center gap-2 text-accent"><Spinner />Being read now…</span>
+                ) : (
+                  <>
+                    {d.status !== "ready_for_review" && <Badge tone={STATUS[d.status].tone}>{STATUS[d.status].label}</Badge>}
+                    <ReviewLink documentId={d.id} preload={i < 5} label={d.status === "failed" ? "Enter details" : d.status === "processing" ? "Open" : "Review & save"} />
+                  </>
+                )}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
       <form className="mb-4 flex flex-wrap gap-2">
         <select name="view" defaultValue={view} className={cx(inputClass, "w-auto")}>
           <option value="all">All</option>
@@ -67,8 +100,8 @@ export default async function DocumentsPage({ searchParams }: { searchParams: Pr
         <input name="q" defaultValue={q} placeholder="Search title, lab, file name…" className={cx(inputClass, "w-full sm:w-64")} />
         <button className="rounded-xl border border-border bg-surface px-4 py-2 text-sm">Filter</button>
       </form>
-      <Card>
-        {docs.length === 0 ? (
+      {(filed.length > 0 || pending.length === 0) && <Card>
+        {filed.length === 0 ? (
           <EmptyState title="No documents match" />
         ) : (
           <div className="overflow-x-auto">
@@ -83,14 +116,13 @@ export default async function DocumentsPage({ searchParams }: { searchParams: Pr
                 </tr>
               </thead>
               <tbody className="divide-y divide-border">
-                {docs.map((d) => (
+                {filed.map((d) => (
                   <tr key={d.id}>
                     <td className="py-2 pr-3">
                       <Link href={`/admin/documents/${d.id}`} className="font-medium text-ink hover:text-accent">
                         {d.title ?? documentTypeInfo(d.document_type).label}
                       </Link>
                       <p className="text-xs text-ink-2">{d.provider ? `${d.provider} · ` : ""}{d.original_filename}</p>
-                      {d.status !== "filed" && <p className="flex gap-3 text-xs"><OriginalFileLinks documentId={d.id} /></p>}
                       <p className="text-xs text-ink-2 sm:hidden">{personOf(d)} · {formatDate(d.document_date)}</p>
                     </td>
                     <td className="hidden py-2 pr-3 text-ink sm:table-cell">{personOf(d)}</td>
@@ -106,7 +138,7 @@ export default async function DocumentsPage({ searchParams }: { searchParams: Pr
             </table>
           </div>
         )}
-      </Card>
+      </Card>}
     </>
   );
 }

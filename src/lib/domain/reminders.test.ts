@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { completeReminder, daysUntil, describeDue, describeRepeat, dueExams, dueNow, dueStatus, type ExamReminder } from "./reminders";
+import { completeReminder, daysUntil, describeDue, describeRepeat, dueExams, dueNow, dueStatus, REMINDER_TYPE_CODES, reminderFor, reminderFromDocument, reminderSuggestions, type ExamReminder } from "./reminders";
 import type { PreventiveItem, PreventiveRule } from "./preventive";
 
 const today = new Date("2026-12-22T15:30:00Z");
@@ -9,6 +9,27 @@ const reminder = (patch: Partial<ExamReminder>): ExamReminder => ({
 const rule = (code: string, title: string) => ({ code, title } as PreventiveRule);
 const preventive = (code: string, title: string, dueOn: string | null): PreventiveItem => ({
   rule: rule(code, title), lastDone: dueOn ? "2025-01-01" : null, dueOn, status: dueOn ? "overdue" : "no_record",
+});
+
+describe("what a reminder is for", () => {
+  it("includes appointments as well as exams, with codes the database accepts", () => {
+    expect(REMINDER_TYPE_CODES).toEqual(expect.arrayContaining(["doctor_appointment", "dentist", "blood_test", "mri"]));
+    for (const code of REMINDER_TYPE_CODES) expect(code).toMatch(/^[a-z_]{1,40}$/);
+    expect(reminderSuggestions([])[0]).toEqual({ title: "Doctor's appointment", exam_type: "doctor_appointment" });
+  });
+
+  it("starts from a filed document", () => {
+    expect(reminderFromDocument("blood_test", "Hemograma")).toEqual({ title: "Hemograma", exam_type: "blood_test" });
+    expect(reminderFromDocument("consultation_note", "Consulta de Cardiologia")).toEqual({ title: "Doctor's appointment", exam_type: "doctor_appointment" });
+    expect(reminderFromDocument("genetic_test", null)).toEqual({ title: "Genetic Test", exam_type: "other" });
+  });
+
+  it("finds the open reminder of a requested exam, for the same person only", () => {
+    const list = [reminder({ id: "a", title: "Ecografia Renal" }), reminder({ id: "b", title: "RM joelho", done: true })];
+    expect(reminderFor(list, "m", "ECOGRAFIA RENAL")?.id).toBe("a");
+    expect(reminderFor(list, "someone else", "Ecografia renal")).toBeUndefined();
+    expect(reminderFor(list, "m", "RM joelho")).toBeUndefined();
+  });
 });
 
 describe("exam reminders", () => {

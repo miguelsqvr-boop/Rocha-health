@@ -2,9 +2,9 @@
 
 import { useRouter } from "next/navigation";
 import { useId, useState } from "react";
-import { EXAM_GROUPS, EXAM_TYPE_CODES, EXAM_TYPES, type ExamType } from "@/lib/domain/exams";
 import { addMonths } from "@/lib/domain/preventive";
-import { describeRepeat, type ExamReminder } from "@/lib/domain/reminders";
+import { describeRepeat, REMINDER_GROUPS, REMINDER_TYPE_CODES, REMINDER_TYPES, type ExamReminder } from "@/lib/domain/reminders";
+import { formatDate } from "@/lib/format";
 import { buttonClass, inputClass } from "@/components/ui";
 import { callApi } from "./api";
 
@@ -12,6 +12,41 @@ const today = () => new Date().toLocaleDateString("en-CA"); // YYYY-MM-DD, local
 const REPEATS = [3, 6, 12, 24, 36, 60, 120];
 const QUICK = [[1, "1 month"], [3, "3 months"], [6, "6 months"], [12, "1 year"], [24, "2 years"]] as const;
 const link = "tap rounded-lg px-2 text-accent disabled:opacity-50";
+
+/** When it is due: a date, or "in 6 months", and how often it repeats. */
+export function DueDateFields(props: {
+  dueOn: string;
+  repeat: string;
+  onChange: (patch: { dueOn?: string; repeat?: string }) => void;
+  label?: string;
+  required?: boolean;
+}) {
+  const current = Number(props.repeat);
+  const repeats = current && !REPEATS.includes(current) ? [...REPEATS, current].sort((a, b) => a - b) : REPEATS;
+  return (
+    <>
+      <div>
+        <label>
+          <span className="mb-1 block text-xs text-ink-2">{props.label ?? "Due on"}</span>
+          <input required={props.required} type="date" min="2000-01-01" max="2100-12-31" value={props.dueOn} onChange={(e) => props.onChange({ dueOn: e.target.value })} className={inputClass} />
+        </label>
+        <p className="mt-1 flex flex-wrap items-center gap-x-1 text-xs text-ink-2">
+          or in
+          {QUICK.map(([months, label]) => (
+            <button key={months} type="button" className="tap rounded-lg px-1.5 text-accent" onClick={() => props.onChange({ dueOn: addMonths(today(), months) })}>{label}</button>
+          ))}
+        </p>
+      </div>
+      <label>
+        <span className="mb-1 block text-xs text-ink-2">Repeats</span>
+        <select value={props.repeat} onChange={(e) => props.onChange({ repeat: e.target.value })} className={inputClass}>
+          <option value="">Just once</option>
+          {repeats.map((m) => <option key={m} value={m}>{describeRepeat(m)!.replace(/^e/, "E")}</option>)}
+        </select>
+      </label>
+    </>
+  );
+}
 
 /** An exam name to offer while typing, with its type. */
 export interface ReminderSuggestion {
@@ -25,20 +60,22 @@ function ReminderForm(props: {
   /** Who a new one can be for. */
   people: { id: string; display_name: string }[];
   suggestions: ReminderSuggestion[];
+  /** What a new one starts with, e.g. the exam it was opened from. */
+  initial?: ReminderSuggestion;
+  onSaved?: (summary: string) => void;
   onClose: () => void;
 }) {
   const router = useRouter();
   const listId = useId();
   const r = props.reminder;
   const [personId, setPersonId] = useState(props.people.length === 1 ? props.people[0].id : "");
-  const [title, setTitle] = useState(r?.title ?? "");
-  const [examType, setExamType] = useState(r?.exam_type ?? "other");
+  const [title, setTitle] = useState(r?.title ?? props.initial?.title ?? "");
+  const [examType, setExamType] = useState(r?.exam_type ?? props.initial?.exam_type ?? "other");
   const [dueOn, setDueOn] = useState(r?.due_on ?? "");
   const [repeat, setRepeat] = useState(r?.repeat_months ? String(r.repeat_months) : "");
   const [notes, setNotes] = useState(r?.notes ?? "");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const repeats = r?.repeat_months && !REPEATS.includes(r.repeat_months) ? [...REPEATS, r.repeat_months].sort((a, b) => a - b) : REPEATS;
 
   async function save(event: React.FormEvent) {
     event.preventDefault();
@@ -50,12 +87,13 @@ function ReminderForm(props: {
       : await callApi("POST", `/api/members/${personId}/reminders`, body);
     setSaving(false);
     if (!result.ok) return setError(result.data.error ?? "Could not save.");
+    props.onSaved?.(`${body.title} is due on ${formatDate(dueOn)}`);
     props.onClose();
     router.refresh();
   }
 
   return (
-    <form onSubmit={save} className="mt-2 space-y-3 rounded-xl border border-border bg-surface-2 p-3 text-sm">
+    <form onSubmit={save} className="mt-2 basis-full space-y-3 rounded-xl border border-border bg-surface-2 p-3 text-sm">
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         {!r && props.people.length > 1 && (
           <label className="sm:col-span-2">
@@ -67,9 +105,9 @@ function ReminderForm(props: {
           </label>
         )}
         <label>
-          <span className="mb-1 block text-xs text-ink-2">Exam</span>
+          <span className="mb-1 block text-xs text-ink-2">What is due</span>
           <input
-            required maxLength={200} list={listId} value={title} placeholder="e.g. Blood test, MRI of the knee" className={inputClass}
+            required maxLength={200} list={listId} value={title} placeholder="e.g. Blood test, MRI, Dr. Costa" className={inputClass}
             onChange={(e) => {
               setTitle(e.target.value);
               const known = props.suggestions.find((s) => s.title === e.target.value);
@@ -81,32 +119,20 @@ function ReminderForm(props: {
         <label>
           <span className="mb-1 block text-xs text-ink-2">Type</span>
           <select value={examType} onChange={(e) => setExamType(e.target.value)} className={inputClass}>
-            {(Object.keys(EXAM_GROUPS) as (keyof typeof EXAM_GROUPS)[]).map((group) => (
-              <optgroup key={group} label={EXAM_GROUPS[group]}>
-                {EXAM_TYPE_CODES.filter((code: ExamType) => EXAM_TYPES[code].group === group).map((code) => <option key={code} value={code}>{EXAM_TYPES[code].label}</option>)}
+            {(Object.keys(REMINDER_GROUPS) as (keyof typeof REMINDER_GROUPS)[]).map((group) => (
+              <optgroup key={group} label={REMINDER_GROUPS[group]}>
+                {REMINDER_TYPE_CODES.filter((code) => REMINDER_TYPES[code].group === group).map((code) => <option key={code} value={code}>{REMINDER_TYPES[code].label}</option>)}
               </optgroup>
             ))}
           </select>
         </label>
-        <div>
-          <label>
-            <span className="mb-1 block text-xs text-ink-2">Due on</span>
-            <input required type="date" min="2000-01-01" max="2100-12-31" value={dueOn} onChange={(e) => setDueOn(e.target.value)} className={inputClass} />
-          </label>
-          <p className="mt-1 flex flex-wrap items-center gap-x-1 text-xs text-ink-2">
-            or in
-            {QUICK.map(([months, label]) => (
-              <button key={months} type="button" className="tap rounded-lg px-1.5 text-accent" onClick={() => setDueOn(addMonths(today(), months))}>{label}</button>
-            ))}
-          </p>
-        </div>
-        <label>
-          <span className="mb-1 block text-xs text-ink-2">Repeats</span>
-          <select value={repeat} onChange={(e) => setRepeat(e.target.value)} className={inputClass}>
-            <option value="">Just once</option>
-            {repeats.map((m) => <option key={m} value={m}>{describeRepeat(m)!.replace(/^e/, "E")}</option>)}
-          </select>
-        </label>
+        <DueDateFields
+          required dueOn={dueOn} repeat={repeat}
+          onChange={(patch) => {
+            if (patch.dueOn !== undefined) setDueOn(patch.dueOn);
+            if (patch.repeat !== undefined) setRepeat(patch.repeat);
+          }}
+        />
         <label className="sm:col-span-2">
           <span className="mb-1 block text-xs text-ink-2">Note (optional)</span>
           <input value={notes} onChange={(e) => setNotes(e.target.value)} maxLength={500} placeholder="e.g. asked for by Dr. Costa, fasting" className={inputClass} />
@@ -121,12 +147,32 @@ function ReminderForm(props: {
   );
 }
 
-/** "+ Add reminder": say when a certain exam is due. */
-export function AddReminder({ people, suggestions }: { people: { id: string; display_name: string }[]; suggestions: ReminderSuggestion[] }) {
-  const [open, setOpen] = useState(false);
-  return open
-    ? <ReminderForm people={people} suggestions={suggestions} onClose={() => setOpen(false)} />
-    : <button type="button" className={buttonClass.primary} onClick={() => setOpen(true)}>+ Add reminder</button>;
+/**
+ * "+ Set a due date": say when an exam, lab test or appointment is due.
+ * compact: a small link beside an exam or document, instead of a button.
+ */
+export function AddReminder(props: {
+  people: { id: string; display_name: string }[];
+  suggestions?: ReminderSuggestion[];
+  initial?: ReminderSuggestion;
+  label?: string;
+  compact?: boolean;
+  startOpen?: boolean;
+}) {
+  const [open, setOpen] = useState(Boolean(props.startOpen));
+  const [saved, setSaved] = useState<string | null>(null);
+  if (open) {
+    return <ReminderForm people={props.people} suggestions={props.suggestions ?? []} initial={props.initial} onSaved={setSaved} onClose={() => setOpen(false)} />;
+  }
+  return (
+    <>
+      <button type="button" className={props.compact ? link : buttonClass.primary} onClick={() => { setSaved(null); setOpen(true); }}>
+        {props.label ?? "+ Set a due date"}
+      </button>
+      {/* It can be months away, so the lists of what is due soon may not show it. */}
+      {saved && <p role="status" className="mt-2 basis-full text-sm text-good-ink"><span aria-hidden>✓ </span>{saved}. It is in Reminders.</p>}
+    </>
+  );
 }
 
 /** Mark done, change or delete one reminder. */
