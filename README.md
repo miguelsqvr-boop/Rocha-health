@@ -104,7 +104,7 @@ Copy `.env.example` to `.env.local` and fill in:
 |---|---|
 | `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY` | All data access, always as the signed-in user |
 | `SUPABASE_SERVICE_ROLE_KEY` | Only to send invitation emails |
-| `ANTHROPIC_API_KEY` | Document reading and the assistant |
+| `ANTHROPIC_API_KEY` | Document reading (in fast mode, at twice the standard price per token) and the assistant |
 | `NEXT_PUBLIC_SITE_URL` | Links in invitations |
 
 ### 3. Run

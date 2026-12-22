@@ -7,6 +7,7 @@ import { EXAM_TYPE_CODES, EXAM_TYPES, SPECIALTIES, SPECIALTY_CODES } from "@/lib
 import type { BiomarkerDefinition } from "@/lib/domain/biomarkers";
 import { env } from "@/lib/env";
 import { DOCX_MIME } from "@/lib/documents/file-types";
+import { fastOrStandard } from "./fast-mode";
 import { WordDocumentError, wordDocumentText } from "@/lib/documents/word";
 
 export const EXTRACTION_MODEL = "claude-opus-5-5";
@@ -127,7 +128,8 @@ export async function extractDocument(input: {
   const started = Date.now();
   let message;
   try {
-    message = await client.beta.messages.parse({
+    message = await fastOrStandard((speed, options) => client.beta.messages.parse({
+      ...speed,
       model: EXTRACTION_MODEL,
       max_tokens: 16000,
       // If a safety classifier declines, retry on Anthropic's recommended fallback model.
@@ -141,7 +143,7 @@ export async function extractDocument(input: {
           content: [source, { type: "text", text: `File name: ${input.filename}\nExtract this document.` }],
         },
       ],
-    });
+    }, options));
   } catch (error) {
     if (error instanceof Anthropic.RateLimitError) throw new ExtractionError("The document reader is busy. Try again in a minute.");
     if (error instanceof Anthropic.BadRequestError) throw new ExtractionError("This file could not be read. Is it a valid PDF or image?");
@@ -151,7 +153,7 @@ export async function extractDocument(input: {
   }
 
   // How long readings take, for tuning. Nothing about the document itself.
-  console.info(`Document read in ${((Date.now() - started) / 1000).toFixed(1)}s (${message.usage.input_tokens} tokens in, ${message.usage.output_tokens} out)`);
+  console.info(`Document read in ${((Date.now() - started) / 1000).toFixed(1)}s (${message.usage.input_tokens} tokens in, ${message.usage.output_tokens} out, ${message.usage.speed ?? "standard"} speed)`);
 
   if (message.stop_reason === "refusal") throw new ExtractionError("This document could not be processed automatically.");
   if (message.stop_reason === "max_tokens") throw new ExtractionError("This document is too long to process in one go.");
