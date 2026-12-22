@@ -1,6 +1,6 @@
 # Handoff: where Rocha Health stands
 
-_Last updated 22 Dec 2026: exam reminders (when an exam is due, with a Reminders area), "Graça is Gracinha" name rule, originals can be opened and downloaded during review. Before that (26 Oct 2026): results linked to exam requests automatically (and by hand), exam progress (to do / booked / done, when and where), uploads up to 20 MB (browser → storage directly), Surgeries & Procedures, phone-ready (bottom navigation, Take a photo, add to home screen), exam requests, results that need attention with "Why might this be?", reference ranges on every chart the labs allow (white-cell differential in the catalogue, units merged)._
+_Last updated 22 Dec 2026: photos of one document are grouped by Claude into one light PDF and large photos are shrunk before upload, filing no longer waits for exam matching, identity checks of waiting documents are always current; exam reminders (when an exam is due, with a Reminders area), "Graça is Gracinha" name rule, originals can be opened and downloaded during review. Before that (26 Oct 2026): results linked to exam requests automatically (and by hand), exam progress (to do / booked / done, when and where), uploads up to 20 MB (browser → storage directly), Surgeries & Procedures, phone-ready (bottom navigation, Take a photo, add to home screen), exam requests, results that need attention with "Why might this be?", reference ranges on every chart the labs allow (white-cell differential in the catalogue, units merged)._
 
 Read this, then `AGENTS.md` (rules for changing the code) and `README.md` (what the app does and how to set it up).
 
@@ -47,6 +47,8 @@ Read this, then `AGENTS.md` (rules for changing the code) and `README.md` (what 
 | Service-role key used only for invitation emails | All health data access runs as the signed-in user. |
 | Invite emails return the session in the URL fragment; `/invite/accept` reads it and calls `setSession` | The cookie-based Supabase client forces PKCE and ignores implicit-flow links (bug found in testing). |
 | `bootstrap_family` only works while no family exists | The first sign-in becomes Super Admin; public sign-ups should be disabled in Supabase. |
+| Photos: grouped by Claude (effort `low`, `src/lib/ai/group-photos.ts`) and shrunk in the browser; a group becomes one PDF (`src/lib/documents/photo-pdf.ts`) | Light files upload and open fast. The full-size photo isn't kept: 2,576 px (2,200 px in a PDF) is as much as reading uses. If grouping fails, each photo is its own document. |
+| Matching a filed result to open exam requests runs after the answer (`after()` in the confirm route) | Filing took as long as a Claude call. |
 | Claude extraction: structured output, effort `high`, `fallbacks: "default"`; assistant: tool runner, effort `medium` | Accuracy for medical documents; assistant tools only see people RLS returns. |
 | Dates always shown as "12 Sep 2026" (fixed month names) | Locale data varies ("Sep" vs "Sept"). |
 | No ranking anywhere | Spec: a health-management tool, not a competition. |

@@ -11,6 +11,7 @@ import {
 import { createSupabaseBrowserClient } from "@/lib/supabase/browser";
 import { Avatar, Badge, buttonClass, cx } from "@/components/ui";
 import { callApi } from "./api";
+import { combinePhotos, groupPhotoFiles, isPhoto, lightPhoto } from "./photos";
 import { ReviewForm } from "./ReviewForm";
 
 interface MemberCard {
@@ -20,7 +21,7 @@ interface MemberCard {
 }
 
 type Item =
-  | { key: string; file: File; state: "queued" | "uploading" | "reading"; documentId?: string }
+  | { key: string; file: File; state: "queued" | "sorting" | "uploading" | "reading"; documentId?: string }
   | { key: string; file: File; state: "error"; error: string; documentId?: string }
   | { key: string; file: File; state: "review"; documentId: string; review: DocumentReview }
   | { key: string; file: File; state: "saved"; documentId: string; summary: string }
@@ -41,12 +42,17 @@ export function UploadWizard({ members, allowAuto, lockedMemberId, manualReviewP
   const [items, setItems] = useState<Item[]>([]);
   const [openKey, setOpenKey] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
+  // Photos taken with the camera one after the other, waiting to be uploaded together.
+  const [taken, setTaken] = useState<File[]>([]);
+  // The photos behind each PDF made from several of them, to split it again.
+  const [combined, setCombined] = useState<Record<string, File[]>>({});
   const inputRef = useRef<HTMLInputElement>(null);
   const cameraRef = useRef<HTMLInputElement>(null);
 
   const update = (key: string, next: Item) => setItems((list) => list.map((i) => (i.key === key ? next : i)));
 
-  async function processFile(item: Item & { state: "queued" }, memberId: string | "auto") {
+  async function processFile(queued: Item & { state: "queued" }, memberId: string | "auto") {
+    const item = { ...queued, file: await lightPhoto(queued.file) };
     const mimeType = uploadMimeType(item.file);
     if (!mimeType) {
       return update(item.key, { key: item.key, file: item.file, state: "error", error: `Only ${UPLOAD_TYPES_LABEL} can be uploaded.` });
@@ -97,16 +103,53 @@ export function UploadWizard({ members, allowAuto, lockedMemberId, manualReviewP
     update(item.key, { key: item.key, file: item.file, state: "review", documentId, review: processed.data });
   }
 
+  const queuedItem = (file: File) => ({ key: `${file.name}-${file.size}-${Math.random()}`, file, state: "queued" as const });
+
+  async function processAll(queued: ReturnType<typeof queuedItem>[], memberId: string | "auto") {
+    // A few at a time keeps large batches moving without overloading anything.
+    const queue = [...queued];
+    const worker = async () => {
+      for (let next = queue.shift(); next; next = queue.shift()) await processFile(next, memberId);
+    };
+    await Promise.all([worker(), worker(), worker()]);
+  }
+
+  /** Photos picked together: those of one document become one light PDF. */
+  async function addPhotos(photos: File[], memberId: string | "auto") {
+    const sorting = photos.map((file) => ({ ...queuedItem(file), state: "sorting" as const }));
+    setItems((list) => [...list, ...sorting]);
+    const documents = await Promise.all((await groupPhotoFiles(photos)).map(async (group) => {
+      if (group.length === 1) return [{ item: queuedItem(group[0]), photos: null }];
+      // A photo the browser can't open: upload them separately instead.
+      const pdf = await combinePhotos(group).catch(() => null);
+      return pdf ? [{ item: queuedItem(pdf), photos: group }] : group.map((file) => ({ item: queuedItem(file), photos: null }));
+    }));
+    const ready = documents.flat();
+    setCombined((map) => ({ ...map, ...Object.fromEntries(ready.flatMap((d) => (d.photos ? [[d.item.key, d.photos]] : []))) }));
+    const replaced = new Set(sorting.map((s) => s.key));
+    setItems((list) => [...list.filter((i) => !replaced.has(i.key)), ...ready.map((d) => d.item)]);
+    await processAll(ready.map((d) => d.item), memberId);
+  }
+
   async function addFiles(files: FileList | File[]) {
     if (!target) return;
-    const fresh = Array.from(files).map((file) => ({ key: `${file.name}-${file.size}-${Math.random()}`, file, state: "queued" as const }));
-    setItems((list) => [...list, ...fresh]);
-    // Two at a time keeps large batches moving without overloading anything.
-    const queue = [...fresh];
-    const worker = async () => {
-      for (let next = queue.shift(); next; next = queue.shift()) await processFile(next, target);
-    };
-    await Promise.all([worker(), worker()]);
+    const all = Array.from(files);
+    const photos = all.filter(isPhoto);
+    const others = photos.length > 1 ? all.filter((f) => !isPhoto(f)) : all;
+    const queued = others.map(queuedItem);
+    setItems((list) => [...list, ...queued]);
+    await Promise.all([processAll(queued, target), photos.length > 1 && addPhotos(photos, target)]);
+  }
+
+  /** The photos were not one document after all: remove the PDF and upload each photo by itself. */
+  async function split(item: Item & { state: "review" }) {
+    const photos = combined[item.key];
+    if (!photos || !target || !window.confirm(`Split this into ${photos.length} separate photos? Each one is read again.`)) return;
+    const removed = await callApi("DELETE", `/api/documents/${item.documentId}`, { reason: "Photos split into separate documents" });
+    if (!removed.ok) return window.alert(removed.data.error ?? "The photos could not be split.");
+    const queued = photos.map(queuedItem);
+    setItems((list) => list.flatMap((i): Item[] => (i.key === item.key ? queued : [i])));
+    await processAll(queued, target);
   }
 
   const selectedName = target === "auto" ? "the person named on each document" : members.find((m) => m.id === target)?.display_name;
@@ -164,24 +207,38 @@ export function UploadWizard({ members, allowAuto, lockedMemberId, manualReviewP
         </div>
         <input ref={inputRef} type="file" multiple accept={UPLOAD_ACCEPT} className="hidden" onChange={(e) => { if (e.target.files) addFiles(e.target.files); e.target.value = ""; }} />
         {/* JPEG/PNG only, so iPhones convert HEIC photos to JPEG. */}
-        <input ref={cameraRef} type="file" accept="image/jpeg,image/png" capture="environment" className="hidden" onChange={(e) => { if (e.target.files) addFiles(e.target.files); e.target.value = ""; }} />
-        <p className="mt-3 hidden text-xs text-ink-2 pointer-coarse:block">For a document with several pages, a PDF from a scanner app keeps the pages together.</p>
+        <input ref={cameraRef} type="file" accept="image/jpeg,image/png" capture="environment" className="hidden" onChange={(e) => { const photos = Array.from(e.target.files ?? []); setTaken((list) => [...list, ...photos]); e.target.value = ""; }} />
+        <p className="mt-3 text-xs text-ink-2">Several photos of one document? Add them together: they are recognised and kept as one light PDF.</p>
       </div>
+
+      {taken.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-accent bg-accent-soft p-4 text-sm">
+          <p className="mr-auto text-ink"><strong>{taken.length} photo{taken.length === 1 ? "" : "s"} taken.</strong> Add the other pages, or upload.</p>
+          <button type="button" className={buttonClass.secondary} onClick={() => setTaken([])}>Discard</button>
+          <button type="button" className={buttonClass.secondary} onClick={() => cameraRef.current?.click()}>Take another</button>
+          <button type="button" className={buttonClass.primary} onClick={() => { const photos = taken; setTaken([]); addFiles(photos); }}>Upload {taken.length} photo{taken.length === 1 ? "" : "s"}</button>
+        </div>
+      )}
 
       {active.length > 0 && (
         <ul className="space-y-3">
           {active.map((item) => (
             <li key={item.key} className="rounded-2xl border border-border bg-surface p-4">
               <ItemHeader item={item} members={members} manualReviewPath={manualReviewPath} open={openKey === item.key} onToggle={() => setOpenKey(openKey === item.key ? null : item.key)} />
+              {combined[item.key] && (item.state === "review" || item.state === "reading" || item.state === "uploading") && (
+                <p className="mt-1 text-xs text-ink-2">
+                  {combined[item.key].length} photos of one document, kept as one PDF.{" "}
+                  {item.state === "review" && <button type="button" className="tap text-accent" onClick={() => split(item)}>Not one document? Split them</button>}
+                </p>
+              )}
               {item.state === "review" && openKey === item.key && (
                 <div className="mt-4 border-t border-border pt-4">
                   <ReviewForm
                     review={item.review}
                     selectedMemberId={target === "auto" ? null : target}
-                    onSaved={({ memberName, title, outOfRange, linked }) => {
+                    onSaved={({ memberName, title, outOfRange }) => {
                       const flagged = outOfRange === 0 ? "" : ` · ⚠ ${outOfRange} result${outOfRange === 1 ? "" : "s"} outside the reference range`;
-                      const done = linked.length === 0 ? "" : ` · ✓ Requested exam${linked.length === 1 ? "" : "s"} marked done: ${linked.join(", ")}`;
-                      update(item.key, { key: item.key, file: item.file, state: "saved", documentId: item.documentId, summary: `${memberName} — ${title}${flagged}${done}` });
+                      update(item.key, { key: item.key, file: item.file, state: "saved", documentId: item.documentId, summary: `${memberName} — ${title}${flagged}` });
                       setOpenKey(null);
                       router.refresh();
                     }}
@@ -200,12 +257,12 @@ export function UploadWizard({ members, allowAuto, lockedMemberId, manualReviewP
 function ItemHeader({ item, members, manualReviewPath, open, onToggle }: { item: Item; members: MemberCard[]; manualReviewPath?: string; open: boolean; onToggle: () => void }) {
   if (item.state === "removed") return null;
   const name = item.file.name;
-  if (item.state === "queued" || item.state === "uploading" || item.state === "reading") {
+  if (item.state === "queued" || item.state === "sorting" || item.state === "uploading" || item.state === "reading") {
     return (
       <div className="flex items-center gap-3 text-sm">
         <span className="h-3 w-3 animate-pulse rounded-full bg-accent" aria-hidden />
         <span className="text-ink">{name}</span>
-        <span className="ml-auto text-ink-2">{item.state === "queued" ? "Waiting…" : item.state === "uploading" ? "Uploading securely…" : "Reading and identifying…"}</span>
+        <span className="ml-auto text-ink-2">{item.state === "queued" ? "Waiting…" : item.state === "sorting" ? "Checking which photos belong together…" : item.state === "uploading" ? "Uploading securely…" : "Reading and identifying…"}</span>
       </div>
     );
   }
@@ -241,7 +298,7 @@ function ItemHeader({ item, members, manualReviewPath, open, onToggle }: { item:
   const review = item.review;
   const extraction = review.extraction;
   const suggestedId = review.identity?.suggested_member_id ?? null;
-  const memberName = members.find((m) => m.id === (review.member_id ?? suggestedId))?.display_name ?? "Unidentified";
+  const memberName = members.find((m) => m.id === (review.member_id ?? suggestedId ?? review.identity?.likely_member_id))?.display_name ?? "Unidentified";
   const results = extraction?.results ?? [];
   const toReview = results.filter((r) => r.confidence === "needs_review").length;
   const identityStatus = review.member_id ? review.identity?.by_member[review.member_id]?.status : suggestedId ? "match" : undefined;

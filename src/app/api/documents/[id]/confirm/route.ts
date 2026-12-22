@@ -1,9 +1,11 @@
+import { after } from "next/server";
 import { z } from "zod";
 import { ApiError, json, readJson, route, throwIfDbError } from "@/lib/api";
 import { categoryLabels } from "@/lib/data/queries";
 import { buildFilingPath, categoryForType, DOCUMENT_TYPE_CODES } from "@/lib/domain/taxonomy";
 import { DoctorInput, MAX_REFERENCE_TEXT, MAX_UNIT, MAX_VALUE_TEXT, RequestedExamInput } from "@/lib/documents/inputs";
 import { linkExamResults } from "@/lib/documents/exam-results";
+import { refreshIdentity } from "@/lib/documents/pipeline";
 import { isFutureDate } from "@/lib/validation";
 
 const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
@@ -41,15 +43,16 @@ export const maxDuration = 60;
  * re-checks permission and refuses (409) to file under a member whose identity
  * check did not match unless acknowledgeIdentity is true. Once filed, a
  * result is linked to the person's open exam requests it reports, and a new
- * request to results already on file.
+ * request to results already on file. That takes Claude a few seconds, so it
+ * runs after the answer: filing doesn't wait for it.
  */
-export const POST = route({ mutates: true }, async ({ supabase }, request: Request, { params }: { params: Promise<{ id: string }> }) => {
+export const POST = route({ mutates: true }, async ({ supabase, viewer }, request: Request, { params }: { params: Promise<{ id: string }> }) => {
   const { id } = await params;
   const input = await readJson(request, parseConfirm);
   // Records are dated by the document itself, never by when it was uploaded.
   if (!input.documentDate) throw new ApiError(400, "Enter the date printed on the document before saving.");
   if (isFutureDate(input.documentDate)) throw new ApiError(400, "The document's date can't be in the future.");
-  const labels = await categoryLabels(supabase);
+  const [labels] = await Promise.all([categoryLabels(supabase), refreshIdentity(supabase, viewer, id)]);
   const { data, error } = await supabase.rpc("confirm_document", {
     p_document_id: id,
     p_member_id: input.memberId,
@@ -67,13 +70,15 @@ export const POST = route({ mutates: true }, async ({ supabase }, request: Reque
     p_requested_exams: input.documentType === "exam_request" ? (input.requestedExams ?? []) : [],
   });
   throwIfDbError(error);
-  const linked = await linkExamResults(
-    supabase,
-    input.documentType === "exam_request"
-      ? { memberId: input.memberId, examIds: await requestExamIds(supabase, id) }
-      : { memberId: input.memberId, documentIds: [id] },
-  );
-  return json({ ...(data as object), linked });
+  after(async () => {
+    await linkExamResults(
+      supabase,
+      input.documentType === "exam_request"
+        ? { memberId: input.memberId, examIds: await requestExamIds(supabase, id) }
+        : { memberId: input.memberId, documentIds: [id] },
+    );
+  });
+  return json(data);
 });
 
 async function requestExamIds(supabase: Parameters<typeof linkExamResults>[0], documentId: string): Promise<string[]> {

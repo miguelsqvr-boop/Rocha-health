@@ -3,6 +3,7 @@ import Link from "next/link";
 import { requireSuperAdmin } from "@/lib/auth/viewer";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { listMembers } from "@/lib/data/queries";
+import { identityFor } from "@/lib/documents/pipeline";
 import { DOCUMENT_COLUMNS, type DocumentRow } from "@/lib/data/types";
 import { documentTypeInfo } from "@/lib/domain/taxonomy";
 import { formatDate } from "@/lib/format";
@@ -27,13 +28,28 @@ export default async function DocumentsPage({ searchParams }: { searchParams: Pr
   let query = supabase.from("documents").select(DOCUMENT_COLUMNS).order("created_at", { ascending: false }).limit(200);
   if (view === "review") query = query.neq("status", "filed");
   if (view === "filed") query = query.eq("status", "filed");
-  if (member) query = query.eq("member_id", member);
+  // A document waiting for review has no owner yet: it is listed with the
+  // person it seems to belong to, so the filter has to look at those too.
+  if (member && names.has(member)) query = query.or(`member_id.eq.${member},and(member_id.is.null,status.neq.filed)`);
   if (q) {
     const term = q.replace(/[%_,()]/g, " ").trim();
     query = query.or(`title.ilike.%${term}%,provider.ilike.%${term}%,original_filename.ilike.%${term}%,document_type.ilike.%${term}%`);
   }
   const { data } = await query;
-  const docs = (data ?? []) as DocumentRow[];
+  const active = members.filter((m) => m.status !== "deactivated");
+  const docs = ((data ?? []) as DocumentRow[])
+    .map((d) => {
+      if (d.member_id || d.status !== "ready_for_review") return { ...d, seemsToBe: null };
+      const identity = identityFor({ patientName: d.extracted_patient_name, dateOfBirth: d.extracted_date_of_birth }, active);
+      return { ...d, seemsToBe: identity.suggested_member_id ?? identity.likely_member_id ?? null };
+    })
+    .filter((d) => !member || !names.has(member) || (d.member_id ?? d.seemsToBe) === member);
+
+  const personOf = (d: (typeof docs)[number]) => {
+    if (d.member_id) return names.get(d.member_id);
+    if (d.seemsToBe) return <>{names.get(d.seemsToBe)} <span className="text-ink-2">(to confirm)</span></>;
+    return <span className="text-ink-2">Unassigned</span>;
+  };
 
   return (
     <>
@@ -75,9 +91,9 @@ export default async function DocumentsPage({ searchParams }: { searchParams: Pr
                       </Link>
                       <p className="text-xs text-ink-2">{d.provider ? `${d.provider} · ` : ""}{d.original_filename}</p>
                       {d.status !== "filed" && <p className="flex gap-3 text-xs"><OriginalFileLinks documentId={d.id} /></p>}
-                      <p className="text-xs text-ink-2 sm:hidden">{d.member_id ? names.get(d.member_id) : "Unassigned"} · {formatDate(d.document_date)}</p>
+                      <p className="text-xs text-ink-2 sm:hidden">{personOf(d)} · {formatDate(d.document_date)}</p>
                     </td>
-                    <td className="hidden py-2 pr-3 text-ink sm:table-cell">{d.member_id ? names.get(d.member_id) : <span className="text-ink-2">Unassigned</span>}</td>
+                    <td className="hidden py-2 pr-3 text-ink sm:table-cell">{personOf(d)}</td>
                     <td className="hidden py-2 pr-3 text-ink-2 tabular sm:table-cell">{formatDate(d.document_date)}</td>
                     <td className="hidden py-2 pr-3 text-xs text-ink-2 md:table-cell">{d.filing_path.slice(1).join(" → ")}</td>
                     <td className="py-2 pr-3">

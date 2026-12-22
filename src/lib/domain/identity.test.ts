@@ -110,7 +110,9 @@ describe("assessIdentity", () => {
       assessIdentity({ patientName, dateOfBirth }, people).suggested_member_id;
 
     it("identifies her however her name is printed, without needing a date of birth", () => {
-      for (const name of ["Graça", "Gracinha", "GRAÇA SILVA", "Graca Rocha", "Silva, Maria da Graça", "D. Graça Silva Rocha", "Graça V. Silva"]) {
+      for (const name of ["Graça", "Gracinha", "GRAÇA SILVA", "Graca Rocha", "Silva, Maria da Graça", "D. Graça Silva Rocha", "Graça V. Silva",
+        "Exm.ª Sr.ª D. Maria da Graça Silva", "Senhora Dona Graça Rocha", "Mª da Graça Silva", "M.ª Graça Silva", "MARIA GRACA ROCHA",
+        "ROCHA SILVA GRAÇA", "SILVA MARIA DA GRACA", "Graça Vieira Santos"]) {
         expect(suggested(name), name).toBe("gracinha");
       }
       expect(suggested("Maria da Graça Silva", [...family, nicknameOnly])).toBe("gracinha");
@@ -121,9 +123,25 @@ describe("assessIdentity", () => {
     it("still protects against the wrong person", () => {
       expect(suggested("Graça Silva", withGracinha, "1961-09-09")).toBeNull(); // a different date of birth
       expect(suggested("Graça Santos")).toBeNull(); // another surname
+      expect(suggested("Rui Silva Graça")).toBeNull(); // Graça as a surname, with one of hers
       expect(suggested("João Graça")).toBeNull(); // Graça as a surname
       expect(suggested("Graça Rocha", family)).toBeNull(); // nobody by that name
       expect(suggested("Santiago Rocha")).toBe("santi");
+    });
+
+    it("puts her first, to be confirmed, when the surname or date of birth differs", () => {
+      const assess = (patientName: string, dateOfBirth: string | null) => assessIdentity({ patientName, dateOfBirth }, withGracinha);
+      const surname = assess("Graça Santos", null);
+      expect(surname).toMatchObject({ suggested_member_id: null, likely_member_id: "gracinha" });
+      expect(surname.by_member.gracinha.status).toBe("uncertain");
+      expect(describeCheck(surname.by_member.gracinha)[0]).toEqual({ ok: false, text: "Graça is Gracinha, but the surname on the document isn't in Gracinha's profile" });
+      const dob = assess("Graça Silva", "1961-09-09");
+      expect(dob).toMatchObject({ suggested_member_id: null, likely_member_id: "gracinha" });
+      expect(dob.by_member.gracinha.status).toBe("mismatch");
+      // Her own date of birth settles an unknown surname.
+      expect(suggested("Graça Santos", withGracinha, "1950-04-02")).toBe("gracinha");
+      expect(assess("João Graça", null).likely_member_id).toBeNull();
+      expect(assess("Santiago Rocha", null).likely_member_id).toBeNull();
     });
 
     it("leaves the choice to a person when two profiles fit", () => {
