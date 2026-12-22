@@ -3,7 +3,7 @@ import { memberPage } from "@/lib/member-page";
 import { memberDocuments } from "@/lib/data/queries";
 import { documentTypeInfo } from "@/lib/domain/taxonomy";
 import { formatDate } from "@/lib/format";
-import { Badge, ButtonLink, Card, EmptyState } from "@/components/ui";
+import { Badge, ButtonLink, Card, EmptyState, OriginalFileLinks } from "@/components/ui";
 import { RequestCorrection } from "@/components/client/MemberForms2";
 import { UploadWizard } from "@/components/client/UploadWizard";
 
@@ -32,10 +32,11 @@ export default async function DocumentsPage({ params, searchParams }: { params: 
         <Card title="Waiting for confirmation">
           <ul className="divide-y divide-border text-sm">
             {pending.map((d) => (
-              <li key={d.id} className="flex items-center gap-3 py-2">
-                <span className="text-ink">{d.original_filename}</span>
+              <li key={d.id} className="flex flex-wrap items-center gap-3 py-2">
+                <span className="min-w-0 break-words text-ink">{d.original_filename}</span>
                 <Badge tone="warning">{d.status === "failed" ? "Needs details" : "Needs review"}</Badge>
-                {isAdmin && <Link className="ml-auto text-accent" href={`/admin/documents/${d.id}`}>Review</Link>}
+                <span className="ml-auto flex gap-3"><OriginalFileLinks documentId={d.id} /></span>
+                {isAdmin && <Link className="tap text-accent" href={`/admin/documents/${d.id}`}>Review</Link>}
               </li>
             ))}
           </ul>

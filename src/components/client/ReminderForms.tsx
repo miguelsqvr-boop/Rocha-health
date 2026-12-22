@@ -1,0 +1,190 @@
+"use client";
+
+import { useRouter } from "next/navigation";
+import { useId, useState } from "react";
+import { EXAM_GROUPS, EXAM_TYPE_CODES, EXAM_TYPES, type ExamType } from "@/lib/domain/exams";
+import { addMonths } from "@/lib/domain/preventive";
+import { describeRepeat, type ExamReminder } from "@/lib/domain/reminders";
+import { buttonClass, inputClass } from "@/components/ui";
+import { callApi } from "./api";
+
+const today = () => new Date().toLocaleDateString("en-CA"); // YYYY-MM-DD, local time
+const REPEATS = [3, 6, 12, 24, 36, 60, 120];
+const QUICK = [[1, "1 month"], [3, "3 months"], [6, "6 months"], [12, "1 year"], [24, "2 years"]] as const;
+const link = "tap rounded-lg px-2 text-accent disabled:opacity-50";
+
+/** An exam name to offer while typing, with its type. */
+export interface ReminderSuggestion {
+  title: string;
+  exam_type: string;
+}
+
+function ReminderForm(props: {
+  /** The reminder being changed; otherwise a new one. */
+  reminder?: ExamReminder;
+  /** Who a new one can be for. */
+  people: { id: string; display_name: string }[];
+  suggestions: ReminderSuggestion[];
+  onClose: () => void;
+}) {
+  const router = useRouter();
+  const listId = useId();
+  const r = props.reminder;
+  const [personId, setPersonId] = useState(props.people.length === 1 ? props.people[0].id : "");
+  const [title, setTitle] = useState(r?.title ?? "");
+  const [examType, setExamType] = useState(r?.exam_type ?? "other");
+  const [dueOn, setDueOn] = useState(r?.due_on ?? "");
+  const [repeat, setRepeat] = useState(r?.repeat_months ? String(r.repeat_months) : "");
+  const [notes, setNotes] = useState(r?.notes ?? "");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const repeats = r?.repeat_months && !REPEATS.includes(r.repeat_months) ? [...REPEATS, r.repeat_months].sort((a, b) => a - b) : REPEATS;
+
+  async function save(event: React.FormEvent) {
+    event.preventDefault();
+    setSaving(true);
+    setError(null);
+    const body = { title: title.trim(), examType, dueOn, repeatMonths: repeat ? Number(repeat) : null, notes: notes.trim() || null };
+    const result = r
+      ? await callApi("PATCH", `/api/reminders/${r.id}`, body)
+      : await callApi("POST", `/api/members/${personId}/reminders`, body);
+    setSaving(false);
+    if (!result.ok) return setError(result.data.error ?? "Could not save.");
+    props.onClose();
+    router.refresh();
+  }
+
+  return (
+    <form onSubmit={save} className="mt-2 space-y-3 rounded-xl border border-border bg-surface-2 p-3 text-sm">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        {!r && props.people.length > 1 && (
+          <label className="sm:col-span-2">
+            <span className="mb-1 block text-xs text-ink-2">Who</span>
+            <select required value={personId} onChange={(e) => setPersonId(e.target.value)} className={inputClass}>
+              <option value="">Choose…</option>
+              {props.people.map((p) => <option key={p.id} value={p.id}>{p.display_name}</option>)}
+            </select>
+          </label>
+        )}
+        <label>
+          <span className="mb-1 block text-xs text-ink-2">Exam</span>
+          <input
+            required maxLength={200} list={listId} value={title} placeholder="e.g. Blood test, MRI of the knee" className={inputClass}
+            onChange={(e) => {
+              setTitle(e.target.value);
+              const known = props.suggestions.find((s) => s.title === e.target.value);
+              if (known) setExamType(known.exam_type);
+            }}
+          />
+          <datalist id={listId}>{props.suggestions.map((s) => <option key={s.title} value={s.title} />)}</datalist>
+        </label>
+        <label>
+          <span className="mb-1 block text-xs text-ink-2">Type</span>
+          <select value={examType} onChange={(e) => setExamType(e.target.value)} className={inputClass}>
+            {(Object.keys(EXAM_GROUPS) as (keyof typeof EXAM_GROUPS)[]).map((group) => (
+              <optgroup key={group} label={EXAM_GROUPS[group]}>
+                {EXAM_TYPE_CODES.filter((code: ExamType) => EXAM_TYPES[code].group === group).map((code) => <option key={code} value={code}>{EXAM_TYPES[code].label}</option>)}
+              </optgroup>
+            ))}
+          </select>
+        </label>
+        <div>
+          <label>
+            <span className="mb-1 block text-xs text-ink-2">Due on</span>
+            <input required type="date" min="2000-01-01" max="2100-12-31" value={dueOn} onChange={(e) => setDueOn(e.target.value)} className={inputClass} />
+          </label>
+          <p className="mt-1 flex flex-wrap items-center gap-x-1 text-xs text-ink-2">
+            or in
+            {QUICK.map(([months, label]) => (
+              <button key={months} type="button" className="tap rounded-lg px-1.5 text-accent" onClick={() => setDueOn(addMonths(today(), months))}>{label}</button>
+            ))}
+          </p>
+        </div>
+        <label>
+          <span className="mb-1 block text-xs text-ink-2">Repeats</span>
+          <select value={repeat} onChange={(e) => setRepeat(e.target.value)} className={inputClass}>
+            <option value="">Just once</option>
+            {repeats.map((m) => <option key={m} value={m}>{describeRepeat(m)!.replace(/^e/, "E")}</option>)}
+          </select>
+        </label>
+        <label className="sm:col-span-2">
+          <span className="mb-1 block text-xs text-ink-2">Note (optional)</span>
+          <input value={notes} onChange={(e) => setNotes(e.target.value)} maxLength={500} placeholder="e.g. asked for by Dr. Costa, fasting" className={inputClass} />
+        </label>
+      </div>
+      {error && <p role="alert" className="text-critical-ink">{error}</p>}
+      <div className="flex gap-2">
+        <button disabled={saving} className={buttonClass.primary}>{saving ? "Saving…" : "Save reminder"}</button>
+        <button type="button" onClick={props.onClose} className={buttonClass.secondary}>Cancel</button>
+      </div>
+    </form>
+  );
+}
+
+/** "+ Add reminder": say when a certain exam is due. */
+export function AddReminder({ people, suggestions }: { people: { id: string; display_name: string }[]; suggestions: ReminderSuggestion[] }) {
+  const [open, setOpen] = useState(false);
+  return open
+    ? <ReminderForm people={people} suggestions={suggestions} onClose={() => setOpen(false)} />
+    : <button type="button" className={buttonClass.primary} onClick={() => setOpen(true)}>+ Add reminder</button>;
+}
+
+/** Mark done, change or delete one reminder. */
+export function ReminderActions({ reminder }: { reminder: ExamReminder }) {
+  const router = useRouter();
+  const [mode, setMode] = useState<"done" | "change" | null>(null);
+  const [doneOn, setDoneOn] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const url = `/api/reminders/${reminder.id}`;
+
+  async function send(method: "PATCH" | "DELETE", body?: unknown) {
+    setBusy(true);
+    setError(null);
+    const result = await callApi(method, url, body);
+    setBusy(false);
+    if (!result.ok) return setError(result.data.error ?? "Could not save.");
+    setMode(null);
+    router.refresh();
+  }
+
+  if (mode === "change") {
+    return <div className="basis-full"><ReminderForm reminder={reminder} people={[]} suggestions={[]} onClose={() => setMode(null)} /></div>;
+  }
+  if (mode === "done") {
+    return (
+      <form
+        className="flex basis-full flex-wrap items-end gap-2 rounded-xl border border-border bg-surface-2 p-3"
+        onSubmit={(e) => { e.preventDefault(); send("PATCH", { doneOn }); }}
+      >
+        <label>
+          <span className="mb-1 block text-xs text-ink-2">Done on</span>
+          <input required type="date" value={doneOn} max={today()} onChange={(e) => setDoneOn(e.target.value)} className={`${inputClass} w-auto`} />
+        </label>
+        <button disabled={busy} className={buttonClass.primary}>{busy ? "Saving…" : "Mark done"}</button>
+        <button type="button" onClick={() => setMode(null)} className={buttonClass.secondary}>Cancel</button>
+        {reminder.repeat_months && <p className="basis-full text-xs text-ink-2">Repeats {describeRepeat(reminder.repeat_months)}: the next date is set from this one.</p>}
+        {error && <p role="alert" className="basis-full text-critical-ink">{error}</p>}
+      </form>
+    );
+  }
+  return (
+    <span className="ml-auto flex flex-wrap items-center gap-1 text-xs">
+      {error && <span role="alert" className="text-critical-ink">{error}</span>}
+      {reminder.done ? (
+        <button type="button" disabled={busy} className={link} onClick={() => send("PATCH", { done: false })}>Not done after all</button>
+      ) : (
+        <>
+          <button type="button" className={link} onClick={() => { setDoneOn(today()); setMode("done"); }}>Mark done</button>
+          <button type="button" className={link} onClick={() => setMode("change")}>Change</button>
+        </>
+      )}
+      <button
+        type="button" disabled={busy} className="tap rounded-lg px-2 text-ink-2 hover:text-critical-ink disabled:opacity-50"
+        onClick={() => { if (window.confirm(`Delete the reminder for ${reminder.title}?`)) send("DELETE"); }}
+      >
+        Delete
+      </button>
+    </span>
+  );
+}

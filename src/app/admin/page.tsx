@@ -2,11 +2,12 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { requireSuperAdmin } from "@/lib/auth/viewer";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
-import { familySnapshot } from "@/lib/data/family";
+import { familyDueExams, familySnapshot } from "@/lib/data/family";
 import { formatDate, formatValue } from "@/lib/format";
 import { resultKey } from "@/lib/domain/health-summary";
 import { Avatar, Badge, ButtonLink, Card, PageHeader, StatusPill } from "@/components/ui";
 import { attentionLabel } from "@/components/member/NeedsAttention";
+import { DueExamList } from "@/components/member/DueExams";
 
 export const metadata: Metadata = { title: "Family Health" };
 
@@ -17,6 +18,8 @@ export default async function FamilyAdminDashboard() {
     familySnapshot(supabase),
     supabase.from("documents").select("id", { count: "exact", head: true }).neq("status", "filed"),
   ]);
+
+  const due = familyDueExams(snapshots).filter((r) => r.item.status !== "later");
 
   return (
     <>
@@ -68,6 +71,16 @@ export default async function FamilyAdminDashboard() {
             ))}
           </ul>
         </section>
+      )}
+      {due.length > 0 && (
+        <Card
+          className="mb-6"
+          title={`Exams due (${due.length})`}
+          action={<Link href="/admin/reminders" className="tap text-sm text-accent">All reminders</Link>}
+        >
+          <DueExamList rows={due.slice(0, 6)} showPerson />
+          {due.length > 6 && <p className="mt-2 text-xs text-ink-2">and {due.length - 6} more</p>}
+        </Card>
       )}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
         {snapshots.map(({ member, latestBloodTest, latestRecord, statuses, attention }) => (

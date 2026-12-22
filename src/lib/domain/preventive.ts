@@ -64,7 +64,8 @@ function applies(rule: PreventiveRule, member: PreventiveInput["member"], today:
   return true;
 }
 
-const DUE_SOON_DAYS = 60;
+/** How long before its due date something counts as due soon. */
+export const DUE_SOON_DAYS = 60;
 
 export function preventiveItems(input: PreventiveInput): PreventiveItem[] {
   const today = input.today ?? new Date();

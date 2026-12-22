@@ -6,7 +6,7 @@ import { listMembers } from "@/lib/data/queries";
 import { DOCUMENT_COLUMNS, type DocumentRow } from "@/lib/data/types";
 import { documentTypeInfo } from "@/lib/domain/taxonomy";
 import { formatDate } from "@/lib/format";
-import { Badge, ButtonLink, Card, EmptyState, PageHeader, cx, inputClass } from "@/components/ui";
+import { Badge, ButtonLink, Card, EmptyState, OriginalFileLinks, PageHeader, cx, inputClass } from "@/components/ui";
 
 export const metadata: Metadata = { title: "Documents" };
 
@@ -74,6 +74,7 @@ export default async function DocumentsPage({ searchParams }: { searchParams: Pr
                         {d.title ?? documentTypeInfo(d.document_type).label}
                       </Link>
                       <p className="text-xs text-ink-2">{d.provider ? `${d.provider} · ` : ""}{d.original_filename}</p>
+                      {d.status !== "filed" && <p className="flex gap-3 text-xs"><OriginalFileLinks documentId={d.id} /></p>}
                       <p className="text-xs text-ink-2 sm:hidden">{d.member_id ? names.get(d.member_id) : "Unassigned"} · {formatDate(d.document_date)}</p>
                     </td>
                     <td className="hidden py-2 pr-3 text-ink sm:table-cell">{d.member_id ? names.get(d.member_id) : <span className="text-ink-2">Unassigned</span>}</td>

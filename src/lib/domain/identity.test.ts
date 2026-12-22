@@ -100,6 +100,37 @@ describe("assessIdentity", () => {
     expect(result.by_member.alice.status).toBe("match");
   });
 
+  describe("family rule: Graça is Gracinha", () => {
+    const gracinha: IdentityCandidate = {
+      id: "gracinha", displayName: "Gracinha", legalName: "Maria da Graça Vieira Rocha Silva", aliases: [], dateOfBirth: "1950-04-02",
+    };
+    const nicknameOnly: IdentityCandidate = { ...gracinha, legalName: null, dateOfBirth: null };
+    const withGracinha = [...family, gracinha];
+    const suggested = (patientName: string, people = withGracinha, dateOfBirth: string | null = null) =>
+      assessIdentity({ patientName, dateOfBirth }, people).suggested_member_id;
+
+    it("identifies her however her name is printed, without needing a date of birth", () => {
+      for (const name of ["Graça", "Gracinha", "GRAÇA SILVA", "Graca Rocha", "Silva, Maria da Graça", "D. Graça Silva Rocha", "Graça V. Silva"]) {
+        expect(suggested(name), name).toBe("gracinha");
+      }
+      expect(suggested("Maria da Graça Silva", [...family, nicknameOnly])).toBe("gracinha");
+      const check = assessIdentity({ patientName: "Graça Silva", dateOfBirth: null }, withGracinha).by_member.gracinha;
+      expect(describeCheck(check)[0]).toEqual({ ok: true, text: "Patient name matches (Graça is Gracinha)" });
+    });
+
+    it("still protects against the wrong person", () => {
+      expect(suggested("Graça Silva", withGracinha, "1961-09-09")).toBeNull(); // a different date of birth
+      expect(suggested("Graça Santos")).toBeNull(); // another surname
+      expect(suggested("João Graça")).toBeNull(); // Graça as a surname
+      expect(suggested("Graça Rocha", family)).toBeNull(); // nobody by that name
+      expect(suggested("Santiago Rocha")).toBe("santi");
+    });
+
+    it("leaves the choice to a person when two profiles fit", () => {
+      expect(suggested("Graça", [gracinha, { ...gracinha, id: "other", displayName: "Graça" }])).toBeNull();
+    });
+  });
+
   it("never suggests anyone when two profiles match equally", () => {
     const twins: IdentityCandidate[] = [
       { id: "a", displayName: "Ana", legalName: "Ana Rocha", aliases: [], dateOfBirth: null },

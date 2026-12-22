@@ -6,6 +6,7 @@ import type { ServerSupabase } from "@/lib/supabase/server";
 import type { Viewer } from "@/lib/auth/viewer";
 import type { MemberRow } from "@/lib/data/types";
 import {
+  examReminders,
   examRequests,
   listMembers,
   listPreventiveRules,
@@ -17,10 +18,11 @@ import {
 } from "@/lib/data/queries";
 import { LAB_DOMAINS, fitnessStatus, labDomainStatus, sleepStatus } from "@/lib/domain/health-summary";
 import { preventiveItems } from "@/lib/domain/preventive";
+import { describeRepeat } from "@/lib/domain/reminders";
 import { documentTypeInfo } from "@/lib/domain/taxonomy";
 import { describeProgress, examTypeLabel, specialtyLabel } from "@/lib/domain/exams";
 import { metricLabel } from "@/lib/domain/wellness";
-import { normalizeText } from "@/lib/domain/names";
+import { nameRule, normalizeText, otherNamesFor } from "@/lib/domain/names";
 
 export const ASSISTANT_MODEL = "claude-opus-5-5";
 
@@ -56,7 +58,7 @@ export async function runAssistant(params: {
       [m.display_name, m.legal_name, ...(m.name_aliases ?? [])]
         .filter((n): n is string => Boolean(n))
         .some((n) => normalizeText(n) === wanted || normalizeText(n).split(" ")[0] === wanted),
-    );
+    ) ?? people.find((m) => nameRule(wanted) && nameRule(normalizeText(m.display_name).split(" ")[0]) === nameRule(wanted));
     if (match) return match;
     return `Permission denied: you can only access health information for ${people.map((p) => p.display_name).join(", ")}. Do not say whether anyone else has records.`;
   }
@@ -143,19 +145,20 @@ export async function runAssistant(params: {
     }),
     betaZodTool({
       name: "get_health_overview",
-      description: "One person's overview: status by health area, medications and supplements, and preventive care that is due.",
+      description: "One person's overview: status by health area, medications and supplements, preventive care that is due, and exam reminders (when each exam is due).",
       inputSchema: z.object({ person: personField }),
       run: async ({ person }) => {
         const member = resolve(person);
         if (typeof member === "string") return member;
         await audit(member, "health_overview");
-        const [results, meds, wellness, docs, rules, completions] = await Promise.all([
+        const [results, meds, wellness, docs, rules, completions, reminders] = await Promise.all([
           memberResults(supabase, member.id),
           memberMedications(supabase, member.id),
           memberWellness(supabase, member.id, 60),
           memberDocuments(supabase, member.id),
           listPreventiveRules(supabase),
           memberPreventiveCompletions(supabase, member.id),
+          examReminders(supabase, member.id),
         ]);
         const points = results.map((r) => ({
           biomarker_code: r.biomarker?.code ?? null, analyte_name: r.analyte_name, category: r.biomarker?.category ?? null,
@@ -173,6 +176,7 @@ export async function runAssistant(params: {
             results: results.map((r) => ({ biomarker_code: r.biomarker?.code ?? null, result_date: r.result_date })),
             completions,
           }).filter((i) => i.status !== "up_to_date").map((i) => ({ item: i.rule.title, status: i.status, last_done: i.lastDone, due: i.dueOn })),
+          exam_reminders: reminders.filter((r) => !r.done).map((r) => ({ exam: r.title, due: r.due_on, repeats: describeRepeat(r.repeat_months), last_done: r.last_done_on, notes: r.notes })),
         });
       },
     }),
@@ -193,6 +197,11 @@ export async function runAssistant(params: {
     }),
   ];
 
+  const knownAs = (p: MemberRow) => {
+    const others = otherNamesFor(p.display_name);
+    return others.length > 0 ? `${p.display_name} (also called ${others.join(", ")})` : p.display_name;
+  };
+
   const roleLine = viewer.viewAs
     ? `The Super Admin (${viewer.member.display_name}) is previewing the app as ${self?.display_name}. Answer exactly as you would for ${self?.display_name}.`
     : viewer.isSuperAdmin
@@ -202,7 +211,7 @@ export async function runAssistant(params: {
   const system = `You are the private health assistant in Rocha Health, a family health-records app.
 
 ${roleLine}
-This user may access health information for exactly these people: ${people.map((p) => p.display_name).join(", ")}. That list comes from the app's permission rules and is complete. If they ask about anyone else, say plainly that they don't have permission to see that person's health information. Do not guess, and do not reveal whether that person has any records.
+This user may access health information for exactly these people: ${people.map(knownAs).join(", ")}. That list comes from the app's permission rules and is complete. If they ask about anyone else, say plainly that they don't have permission to see that person's health information. Do not guess, and do not reveal whether that person has any records.
 
 Use the tools for every fact about someone's health; never invent or estimate values. Health information is private and sensitive: only discuss the people above. When the user may see several people, comparing their results is fine if asked, but don't rank family members or frame health as a competition.
 

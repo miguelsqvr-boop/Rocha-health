@@ -1,0 +1,128 @@
+// Exam reminders: what is due for a person, and when. Brings together the
+// reminders the family sets ("MRI in March", "blood test every 6 months"),
+// preventive care (due dates worked out from the records) and booked
+// requested exams.
+
+import { EXAM_TYPES } from "./exams";
+import { addMonths, DUE_SOON_DAYS, type PreventiveItem } from "./preventive";
+
+export interface ExamReminder {
+  id: string;
+  member_id: string;
+  title: string;
+  /** A code from EXAM_TYPES. */
+  exam_type: string;
+  due_on: string;
+  /** Null: a one-off. */
+  repeat_months: number | null;
+  notes: string | null;
+  last_done_on: string | null;
+  /** A one-off that was done. */
+  done: boolean;
+}
+
+export type DueStatus = "overdue" | "due_soon" | "later";
+
+interface DueBase {
+  key: string;
+  title: string;
+  dueOn: string;
+  status: DueStatus;
+}
+
+export type DueExam =
+  | (DueBase & { kind: "reminder"; reminder: ExamReminder })
+  | (DueBase & { kind: "preventive"; lastDone: string | null })
+  | (DueBase & { kind: "booked"; time: string | null; place: string | null });
+
+export interface BookableExam {
+  id: string;
+  exam_name: string;
+  status: string;
+  event_date: string | null;
+  event_time: string | null;
+  place: string | null;
+}
+
+export interface DueExamsInput {
+  reminders: ExamReminder[];
+  preventive: PreventiveItem[];
+  requestedExams: BookableExam[];
+  today?: Date;
+}
+
+const DAY = 86_400_000;
+const isoDay = (date: Date) => date.toISOString().slice(0, 10);
+
+/** Days from today until a date; negative once it has passed. */
+export function daysUntil(dueOn: string, today = new Date()): number {
+  return Math.round((Date.parse(`${dueOn}T00:00:00Z`) - Date.parse(`${isoDay(today)}T00:00:00Z`)) / DAY);
+}
+
+export function dueStatus(dueOn: string, today = new Date()): DueStatus {
+  const days = daysUntil(dueOn, today);
+  if (days < 0) return "overdue";
+  return days <= DUE_SOON_DAYS ? "due_soon" : "later";
+}
+
+/** Everything with a due date still to be done, soonest first. */
+export function dueExams({ reminders, preventive, requestedExams, today = new Date() }: DueExamsInput): DueExam[] {
+  const items: DueExam[] = [
+    ...reminders.filter((r) => !r.done).map((r): DueExam => ({
+      kind: "reminder", key: `reminder:${r.id}`, title: r.title, dueOn: r.due_on, status: dueStatus(r.due_on, today), reminder: r,
+    })),
+    ...preventive.flatMap((p): DueExam[] => (p.dueOn
+      ? [{ kind: "preventive", key: `preventive:${p.rule.code}`, title: p.rule.title, dueOn: p.dueOn, status: dueStatus(p.dueOn, today), lastDone: p.lastDone }]
+      : [])),
+    ...requestedExams.flatMap((e): DueExam[] => (e.status === "scheduled" && e.event_date
+      ? [{ kind: "booked", key: `booked:${e.id}`, title: e.exam_name, dueOn: e.event_date, status: dueStatus(e.event_date, today), time: e.event_time, place: e.place }]
+      : [])),
+  ];
+  return items.sort((a, b) => a.dueOn.localeCompare(b.dueOn) || a.title.localeCompare(b.title));
+}
+
+/** The ones to show as due: overdue, or within the next two months. */
+export function dueNow(items: DueExam[]): DueExam[] {
+  return items.filter((i) => i.status !== "later");
+}
+
+const plural = (n: number, unit: string) => `${n} ${unit}${n === 1 ? "" : "s"}`;
+
+/** "Due today", "Due in 12 days", "3 days overdue". Appointments: "Tomorrow", "Was 3 days ago". */
+export function describeDue(item: Pick<DueExam, "kind" | "dueOn">, today = new Date()): string {
+  const days = daysUntil(item.dueOn, today);
+  const size = Math.abs(days) < 60 ? plural(Math.abs(days), "day")
+    : Math.abs(days) < 730 ? plural(Math.round(Math.abs(days) / 30.44), "month")
+    : plural(Math.round(Math.abs(days) / 365.25), "year");
+  if (item.kind === "booked") {
+    if (days === 0) return "Today";
+    if (days === 1) return "Tomorrow";
+    return days > 0 ? `In ${size}` : `Was ${size} ago`;
+  }
+  if (days === 0) return "Due today";
+  return days > 0 ? `Due in ${size}` : `${size} overdue`;
+}
+
+export type ReminderCompletion = Pick<ExamReminder, "last_done_on" | "due_on" | "done">;
+
+/** What marking a reminder done changes: a repeating one is due again that long after the day it was done. */
+export function completeReminder(reminder: Pick<ExamReminder, "due_on" | "repeat_months">, doneOn: string): ReminderCompletion {
+  return reminder.repeat_months
+    ? { last_done_on: doneOn, due_on: addMonths(doneOn, reminder.repeat_months), done: false }
+    : { last_done_on: doneOn, due_on: reminder.due_on, done: true };
+}
+
+/** "every 6 months", "every year". */
+export function describeRepeat(months: number | null): string | null {
+  if (!months) return null;
+  if (months % 12 === 0) return months === 12 ? "every year" : `every ${months / 12} years`;
+  return months === 1 ? "every month" : `every ${months} months`;
+}
+
+/** Exam names to offer when adding a reminder: common ones, and requested exams still to do. */
+export function reminderSuggestions(requested: { exam_name: string; exam_type: string; status: string }[]): { title: string; exam_type: string }[] {
+  const common = (["blood_test", "ultrasound", "mri", "ecg", "echocardiogram", "mammogram", "endoscopy", "eye_exam"] as const)
+    .map((code) => ({ title: EXAM_TYPES[code].label, exam_type: code as string }));
+  const open = requested.filter((e) => e.status === "to_do").map((e) => ({ title: e.exam_name, exam_type: e.exam_type }));
+  return [...new Map([...common, ...open].map((s) => [s.title, s])).values()];
+}
