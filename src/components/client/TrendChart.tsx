@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { formatDate, formatMonthYear } from "@/lib/format";
+import { dateLabels } from "@/lib/chart-labels";
+import { formatDate } from "@/lib/format";
 
 export interface TrendPoint {
   date: string; // YYYY-MM-DD or ISO
@@ -124,10 +125,8 @@ export function TrendChart({ title, unit, points, low = null, high = null, range
                 <text x={-8} y={y(t)} dy="0.32em" textAnchor="end" fontSize={11} fill="var(--muted)" className="tabular">{t}</text>
               </g>
             ))}
-            {xTicks.map((d, i) => (
-              <text key={`${d}-${i}`} x={x(d)} y={innerH + 18} textAnchor={xTicks.length === 1 ? "middle" : i === 0 ? "start" : i === xTicks.length - 1 ? "end" : "middle"} fontSize={11} fill="var(--muted)">
-                {formatMonthYear(d)}
-              </text>
+            {dateLabels(xTicks.map((date) => ({ date, x: x(date) })), innerW).map((label) => (
+              <text key={label.x} x={label.x} y={innerH + 18} textAnchor={label.anchor} fontSize={11} fill="var(--muted)">{label.text}</text>
             ))}
             {data.length > 1 && <path d={path} fill="none" stroke="var(--series-1)" strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" />}
             {active && <line x1={x(active.date)} x2={x(active.date)} y1={0} y2={innerH} stroke="var(--muted)" strokeWidth={1} strokeDasharray="3 3" />}
