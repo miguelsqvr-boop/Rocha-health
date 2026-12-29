@@ -84,6 +84,26 @@ export interface ExamToComplete {
   name: string;
   /** "Requested 3 Nov 2026 by Dr. Costa", "Reminder due 3 Jan 2027, every 6 months". */
   detail: string;
+  /** False: probably its result, so it is offered unticked. */
+  sure: boolean;
+}
+
+/** A result already in the records for an exam on the request under review. */
+export interface ExamResultOnFile {
+  /** Position in the list of requested exams sent. */
+  exam: number;
+  document_id: string;
+  document_title: string;
+  document_date: string;
+  /** False: probably its result, so it is offered unticked. */
+  sure: boolean;
+}
+
+/** An exam to do that a filed document may already report: the person is asked. */
+export interface PossiblyDone extends Omit<ExamToComplete, "sure"> {
+  document_id: string;
+  document_title: string;
+  document_date: string;
 }
 
 /** What processing returns when the upload was the same report as an earlier one and was removed. */

@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { ApiError, json, readJson, route } from "@/lib/api";
-import { examsReportedBy } from "@/lib/documents/exam-results";
+import { examsReportedBy, resultsOnFile } from "@/lib/documents/exam-results";
+import { RequestedExamInput } from "@/lib/documents/inputs";
 import { loadDocument } from "@/lib/documents/pipeline";
 import { DOCUMENT_TYPE_CODES } from "@/lib/domain/taxonomy";
 import { env } from "@/lib/env";
@@ -13,10 +14,14 @@ const Input = z.object({
   memberId: z.string().uuid(),
   documentType: z.enum(DOCUMENT_TYPE_CODES as [string, ...string[]]),
   documentDate: calendarDate,
+  // For an exam request: the exams it asks for.
+  requestedExams: z.array(RequestedExamInput).max(100).optional(),
+  doctorName: z.string().trim().max(120).nullable().optional(),
 });
 
 /**
- * The person's exams still to do that a result under review reports. Changes
+ * For a result under review, the person's exams still to do that it reports;
+ * for an exam request, the results already on file for its exams. Changes
  * nothing: the ones the uploader keeps ticked are marked done when it is
  * saved. Exams and reminders are read through RLS.
  */
@@ -26,6 +31,10 @@ export const POST = route({ mutates: true }, async ({ supabase }, request: Reque
   if (!env.anthropicConfigured()) throw new ApiError(503, "Claude isn't set up, so exams to do can't be checked.");
   const doc = await loadDocument(supabase, id);
   if (doc.status === "filed") throw new ApiError(409, "This document has already been filed.");
+  if (input.documentType === "exam_request") {
+    const onFile = await resultsOnFile(supabase, input.memberId, { date: input.documentDate, doctor: input.doctorName || null, exams: input.requestedExams ?? [] });
+    return json({ onFile });
+  }
   const exams = await examsReportedBy(supabase, input.memberId, {
     id: doc.id,
     document_type: input.documentType,

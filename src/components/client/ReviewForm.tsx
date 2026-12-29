@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
-import type { DocumentReview, ExamToComplete, ReviewRequestedExam, ReviewResult } from "@/lib/documents/review";
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { DocumentReview, ExamResultOnFile, ExamToComplete, ReviewRequestedExam, ReviewResult } from "@/lib/documents/review";
 import { describeCheck } from "@/lib/domain/identity";
 import { buildFilingPath, DOCUMENT_TYPE_CODES, DOCUMENT_TYPES, documentTypeInfo } from "@/lib/domain/taxonomy";
 import { parseNumeric } from "@/lib/domain/biomarkers";
@@ -68,21 +68,32 @@ export function ReviewForm({ review, selectedMemberId, onSaved, onCancelled }: P
       ? "The document's date can't be in the future."
       : null;
 
-  // Which exams to do this result reports, for the details as they stand.
-  const examsKey = memberId && !isExamRequest && !dateProblem ? [review.id, memberId, documentType, documentDate].join("|") : null;
-  const [examCheck, setExamCheck] = useState<{ key: string; exams: ExamToComplete[] | null } | null>(null);
-  const [notDone, setNotDone] = useState<string[]>([]);
+  // Which exams to do this result reports, or which exams of this request
+  // already have a result in the records, for the details as they stand.
+  const requested = isExamRequest ? cleanExams(exams) : [];
+  const requestedKey = JSON.stringify(requested);
+  const examsKey = memberId && !dateProblem && (!isExamRequest || requested.length > 0) ? [review.id, memberId, documentType, documentDate, requestedKey].join("|") : null;
+  const [examCheck, setExamCheck] = useState<{ key: string; exams: ExamToComplete[] | null; onFile: ExamResultOnFile[] } | null>(null);
+  // Boxes ticked or unticked by hand; the others are ticked when it is sure.
+  const [doneChoices, setDoneChoices] = useState<Record<string, boolean>>({});
+  // Only context for the check: changing it doesn't start another one.
+  const doctorRef = useRef(doctorName);
+  useEffect(() => { doctorRef.current = doctorName; }, [doctorName]);
+  const isDone = (key: string, sure: boolean) => doneChoices[key] ?? sure;
+  const onFileKey = (e: ExamResultOnFile) => `${JSON.stringify(requested[e.exam])}|${e.document_id}`;
   const examsFound = examCheck?.key === examsKey ? examCheck : null;
   useEffect(() => {
     if (!examsKey) return;
     let current = true;
-    // Waits for a date being typed.
+    // Waits for a date or name being typed.
     const timer = setTimeout(async () => {
-      const result = await callApi<{ exams?: ExamToComplete[] }>("POST", `/api/documents/${review.id}/exams`, { memberId, documentType, documentDate });
-      if (current) setExamCheck({ key: examsKey, exams: result.ok ? (result.data.exams ?? []) : null });
-    }, 500);
+      const result = await callApi<{ exams?: ExamToComplete[]; onFile?: ExamResultOnFile[] }>("POST", `/api/documents/${review.id}/exams`, {
+        memberId, documentType, documentDate, requestedExams: JSON.parse(requestedKey), doctorName: doctorRef.current.trim() || null,
+      });
+      if (current) setExamCheck({ key: examsKey, exams: result.ok ? (result.data.exams ?? []) : null, onFile: result.data.onFile ?? [] });
+    }, isExamRequest ? 1000 : 500);
     return () => { current = false; clearTimeout(timer); };
-  }, [examsKey, review.id, memberId, documentType, documentDate]);
+  }, [examsKey, review.id, memberId, documentType, documentDate, requestedKey, isExamRequest]);
 
   async function save(targetId: string, acknowledge: boolean) {
     if (dateProblem) return setError(dateProblem);
@@ -92,7 +103,8 @@ export function ReviewForm({ review, selectedMemberId, onSaved, onCancelled }: P
     }
     setSaving(true);
     setError(null);
-    const ticked = targetId === memberId ? examsFound?.exams?.filter((e) => !notDone.includes(e.id)) : undefined;
+    const checked = targetId === memberId && examsFound?.exams ? examsFound : null;
+    const ticked = checked?.exams?.filter((e) => isDone(e.id, e.sure));
     const idsOf = (kind: ExamToComplete["kind"]) => (ticked ?? []).filter((e) => e.kind === kind).map((e) => e.id);
     const result = await callApi<{ completed?: string[]; completionFailed?: boolean }>("POST", `/api/documents/${review.id}/confirm`, {
       memberId: targetId,
@@ -104,12 +116,19 @@ export function ReviewForm({ review, selectedMemberId, onSaved, onCancelled }: P
       results,
       doctorName: doctorName.trim() || null,
       specialty: specialty || null,
-      requestedExams: isExamRequest ? cleanExams(exams) : [],
+      requestedExams: requested,
       // Left out when not checked (yet): the server then checks after saving.
-      ...(ticked ? { completes: { examIds: idsOf("request"), reminderIds: idsOf("reminder") } } : {}),
+      ...(checked && isExamRequest ? {
+        alreadyDone: checked.onFile.filter((e) => isDone(onFileKey(e), e.sure)).map((e) => ({ exam: e.exam, documentId: e.document_id })),
+        keepExams: checked.onFile.filter((e) => e.sure && !isDone(onFileKey(e), e.sure)).map((e) => e.exam),
+      } : {}),
+      ...(ticked && !isExamRequest ? {
+        completes: { examIds: idsOf("request"), reminderIds: idsOf("reminder") },
+        keepExamIds: (checked?.exams ?? []).filter((e) => e.kind === "request" && e.sure && !isDone(e.id, e.sure)).map((e) => e.id),
+      } : {}),
     });
     if (result.ok && result.data.completionFailed) {
-      window.alert("The document is saved, but not every exam it reports could be marked as done. Mark them under Exam Requests or Reminders.");
+      window.alert("The document is saved, but not every exam could be marked as done. Mark them under Exam Requests or Reminders.");
     }
     if (result.ok && nextDue && !isExamRequest) {
       const next = reminderFromDocument(documentType, title);
@@ -303,11 +322,38 @@ export function ReviewForm({ review, selectedMemberId, onSaved, onCancelled }: P
       </p>
       {extraction?.summary && <p className="text-sm text-ink-2">{extraction.summary}</p>}
 
-      {examsKey && <ExamsToComplete check={examsFound} person={selected?.display_name ?? ""} notDone={notDone} onChange={setNotDone} />}
+      {examsKey && !isExamRequest && (
+        <ExamsToComplete
+          state={!examsFound ? "checking" : examsFound.exams ? "checked" : "failed"}
+          title="Exams this result completes"
+          checking={`Checking ${selected?.display_name ?? ""}'s exams to do…`}
+          failed={`${selected?.display_name ?? ""}'s exams to do couldn't be checked now. They are checked again after you save.`}
+          none={`None of ${selected?.display_name ?? ""}'s exams to do matches this result.`}
+          explanation={`These were still to do for ${selected?.display_name ?? ""}. Saving marks the ticked ones as done; untick any that this isn't the result of.`}
+          rows={(examsFound?.exams ?? []).map((e) => ({ key: e.id, name: e.name, detail: e.detail, unsure: e.sure ? undefined : "Possibly this exam: tick it if it is", ticked: isDone(e.id, e.sure) }))}
+          onChange={(key, ticked) => setDoneChoices((c) => ({ ...c, [key]: ticked }))}
+        />
+      )}
 
       {isExamRequest ? (
         <>
           <ExamListEditor exams={exams} onChange={setExams} />
+          {examsKey && (
+            <ExamsToComplete
+              state={!examsFound ? "checking" : examsFound.exams ? "checked" : "failed"}
+              title="Already done?"
+              checking={`Checking whether ${selected?.display_name ?? ""} has already done any of these exams…`}
+              failed="These exams couldn't be checked against the results in the records now. They are checked again after you save."
+              none={`No result for these exams is in ${selected?.display_name ?? ""}'s records yet. They will be listed as to do.`}
+              explanation="A result for these exams seems to be in the records already. The ticked ones are saved as done, not as to do; untick any that still has to be done."
+              rows={(examsFound?.onFile ?? []).map((e) => ({
+                key: onFileKey(e), name: requested[e.exam]?.exam_name ?? "", ticked: isDone(onFileKey(e), e.sure),
+                unsure: e.sure ? undefined : e.document_date < documentDate ? "Done before this request: tick it if it doesn't have to be repeated" : "Possibly the same exam: tick it if it is",
+                detail: `${e.document_title}, ${formatDate(e.document_date)}`, href: `/api/documents/${e.document_id}/file`,
+              }))}
+              onChange={(key, ticked) => setDoneChoices((c) => ({ ...c, [key]: ticked }))}
+            />
+          )}
           <p className="text-sm text-ink-2">Once saved, you can set a due date for each exam under Exam Requests.</p>
         </>
       ) : (
@@ -394,33 +440,36 @@ export function ReviewForm({ review, selectedMemberId, onSaved, onCancelled }: P
   );
 }
 
-/** The exams still to do that this result reports, ticked: saving marks them done. */
-function ExamsToComplete({ check, person, notDone, onChange }: {
-  /** Null while checking. exams null: it couldn't be checked. */
-  check: { exams: ExamToComplete[] | null } | null;
-  person: string;
-  notDone: string[];
-  onChange: (ids: string[]) => void;
+/** Exams to mark done on saving: sure ones ticked, possible ones left for the uploader to tick. */
+function ExamsToComplete(props: {
+  state: "checking" | "failed" | "checked";
+  title: string;
+  checking: string;
+  failed: string;
+  none: string;
+  explanation: string;
+  rows: { key: string; name: string; detail: string; href?: string; unsure?: string; ticked: boolean }[];
+  onChange: (key: string, ticked: boolean) => void;
 }) {
-  if (!check) {
-    return <p role="status" className="flex items-center gap-2 text-sm text-ink-2"><span className="text-accent"><Spinner /></span>Checking {person}'s exams to do…</p>;
+  if (props.state === "checking") {
+    return <p role="status" className="flex items-center gap-2 text-sm text-ink-2"><span className="text-accent"><Spinner /></span>{props.checking}</p>;
   }
-  if (!check.exams) return <p role="status" className="text-sm text-ink-2">{person}'s exams to do couldn't be checked now. They are checked again after you save.</p>;
-  if (check.exams.length === 0) return <p role="status" className="text-sm text-ink-2">None of {person}'s exams to do matches this result.</p>;
+  if (props.state === "failed") return <p role="status" className="text-sm text-ink-2">{props.failed}</p>;
+  if (props.rows.length === 0) return <p role="status" className="text-sm text-ink-2">{props.none}</p>;
   return (
     <fieldset className="rounded-xl border border-good/40 bg-good/10 p-3 text-sm">
-      <legend className="px-1 font-medium text-ink">Exams this result completes</legend>
-      <p className="text-ink-2">These were still to do for {person}. Saving marks them as done; untick any that this isn't the result of.</p>
+      <legend className="px-1 font-medium text-ink">{props.title}</legend>
+      <p className="text-ink-2">{props.explanation}</p>
       <ul className="mt-2 space-y-1">
-        {check.exams.map((e) => (
-          <li key={e.id}>
-            <label className="tap flex items-start gap-2">
-              <input
-                type="checkbox" className="mt-0.5" checked={!notDone.includes(e.id)}
-                onChange={(event) => onChange(event.target.checked ? notDone.filter((id) => id !== e.id) : [...notDone, e.id])}
-              />
-              <span className="min-w-0 break-words text-ink">{e.name} <span className="text-ink-2">· {e.detail}</span></span>
+        {props.rows.map((row) => (
+          <li key={row.key} className="flex flex-wrap items-start gap-x-2">
+            <label className="tap flex min-w-0 items-start gap-2">
+              <input type="checkbox" className="mt-0.5" checked={row.ticked} onChange={(event) => props.onChange(row.key, event.target.checked)} />
+              <span className="min-w-0 break-words text-ink">
+                {row.name} <span className="text-ink-2">· {row.detail}{row.unsure && ` · ${row.unsure}`}</span>
+              </span>
             </label>
+            {row.href && <a href={row.href} target="_blank" rel="noreferrer" className="tap text-accent">View</a>}
           </li>
         ))}
       </ul>

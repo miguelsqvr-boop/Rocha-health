@@ -4,7 +4,7 @@ import { ApiError, json, readJson, route, throwIfDbError } from "@/lib/api";
 import { categoryLabels } from "@/lib/data/queries";
 import { buildFilingPath, categoryForType, DOCUMENT_TYPE_CODES } from "@/lib/domain/taxonomy";
 import { DoctorInput, MAX_REFERENCE_TEXT, MAX_UNIT, MAX_VALUE_TEXT, RequestedExamInput } from "@/lib/documents/inputs";
-import { completeByResult, linkExamResults } from "@/lib/documents/exam-results";
+import { completeByChosenResults, completeByResult, keepToDo, linkExamResults } from "@/lib/documents/exam-results";
 import { refreshIdentity } from "@/lib/documents/pipeline";
 import { isFutureDate } from "@/lib/validation";
 
@@ -37,6 +37,12 @@ const ConfirmInput = z.object({
   // The exams still to do that the uploader saw this result reports, and left
   // ticked. Left out when that wasn't checked before saving.
   completes: z.object({ examIds: z.array(z.string().uuid()).max(100), reminderIds: z.array(z.string().uuid()).max(100) }).optional(),
+  // The ones that seemed clear but were unticked: they stay to do.
+  keepExamIds: z.array(z.string().uuid()).max(100).optional(),
+  // For an exam request: the exams (by position) whose result the uploader saw
+  // is already on file, and left ticked. Left out when that wasn't checked.
+  alreadyDone: z.array(z.object({ exam: z.number().int().min(0).max(99), documentId: z.string().uuid() })).max(100).optional(),
+  keepExams: z.array(z.number().int().min(0).max(99)).max(100).optional(),
 });
 
 export const maxDuration = 60;
@@ -45,10 +51,10 @@ export const maxDuration = 60;
  * Step 7–8: the uploader confirms who the document belongs to. The database
  * re-checks permission and refuses (409) to file under a member whose identity
  * check did not match unless acknowledgeIdentity is true. Once filed, the
- * exams to do that the uploader agreed it reports are marked done. When they
- * weren't checked on the review screen, and for a new exam request (whose
- * results may already be on file), Claude looks after the answer: filing
- * doesn't wait for it.
+ * exams to do that the uploader agreed it reports are marked done, and so are
+ * the exams of a new request whose result the uploader agreed is on file.
+ * When that wasn't checked on the review screen, Claude looks after the
+ * answer: filing doesn't wait for it.
  */
 export const POST = route({ mutates: true }, async ({ supabase, viewer }, request: Request, { params }: { params: Promise<{ id: string }> }) => {
   const { id } = await params;
@@ -78,22 +84,35 @@ export const POST = route({ mutates: true }, async ({ supabase, viewer }, reques
     const { completed, failed } = await completeByResult(supabase, {
       memberId: input.memberId, documentId: id, documentDate: input.documentDate, ...input.completes, automatic: false,
     });
+    await keepToDo(supabase, input.memberId, input.keepExamIds ?? []);
     return json({ filed: data, completed, completionFailed: failed });
+  }
+  if (input.alreadyDone && input.documentType === "exam_request") {
+    const keep = input.keepExams ?? [];
+    const exams = input.alreadyDone.length + keep.length > 0 ? await requestExams(supabase, id) : [];
+    // Saved in the order they were sent, counting from 1.
+    const choices = input.alreadyDone.flatMap(({ exam, documentId }) => {
+      const saved = exams.find((e) => e.sort_order === exam + 1);
+      return saved ? [{ kind: "request" as const, id: saved.id, documentId }] : [];
+    });
+    const { completed, failed } = await completeByChosenResults(supabase, input.memberId, choices);
+    await keepToDo(supabase, input.memberId, exams.filter((e) => keep.includes(e.sort_order - 1)).map((e) => e.id));
+    return json({ filed: data, completed, completionFailed: failed || choices.length < input.alreadyDone.length });
   }
   after(async () => {
     await linkExamResults(
       supabase,
       input.documentType === "exam_request"
-        ? { memberId: input.memberId, examIds: await requestExamIds(supabase, id) }
+        ? { memberId: input.memberId, examIds: (await requestExams(supabase, id)).map((e) => e.id) }
         : { memberId: input.memberId, documentIds: [id] },
     );
   });
   return json({ filed: data, completed: [], completionFailed: false });
 });
 
-async function requestExamIds(supabase: Parameters<typeof linkExamResults>[0], documentId: string): Promise<string[]> {
-  const { data } = await supabase.from("requested_exams").select("id").eq("source_document_id", documentId);
-  return (data ?? []).map((e) => e.id);
+async function requestExams(supabase: Parameters<typeof linkExamResults>[0], documentId: string): Promise<{ id: string; sort_order: number }[]> {
+  const { data } = await supabase.from("requested_exams").select("id, sort_order").eq("source_document_id", documentId);
+  return data ?? [];
 }
 
 const FIELD_NAMES: Record<string, string> = {

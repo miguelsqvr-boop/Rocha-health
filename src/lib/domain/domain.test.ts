@@ -5,7 +5,7 @@ import {
   fitnessStatus, labDomainStatus, needsAttention, resultKey, seriesReference, sleepStatus, trendGroups, type LabResultLike, type ResultPoint,
 } from "./health-summary";
 import {
-  canReport, describeProgress, doctorKey, examStatusCounts, filterExamRequests, groupExamRequests, possibleResultPairs, type ExamRequestLike,
+  canReport, describeProgress, doctorKey, examStatusCounts, filterExamRequests, groupExamRequests, possibleResultPairs, unlikelyResultPairs, type ExamRequestLike,
 } from "./exams";
 import { addMonths, ageOn, preventiveItems, type PreventiveRule } from "./preventive";
 import { completeness } from "./completeness";
@@ -348,6 +348,15 @@ describe("exam requests", () => {
       { examId: "us", documentId: "us-week-before" },
       { examId: "ct", documentId: "ct-ok" },
     ]);
+  });
+  it("offers, to be confirmed, earlier results and neighbouring types", () => {
+    const exams = [{ id: "us", exam_type: "ultrasound", requested_on: "2026-12-01" }];
+    const doc = (id: string, document_type: string, document_date: string) => ({ id, document_type, document_date });
+    const docs = [
+      doc("likely", "ultrasound", "2026-12-10"), doc("earlier", "ultrasound", "2026-06-10"), doc("too-old", "ultrasound", "2025-06-10"),
+      doc("mri", "mri", "2026-12-10"), doc("other", "other", "2026-12-10"), doc("blood", "blood_test", "2026-12-10"),
+    ];
+    expect(unlikelyResultPairs(exams, docs).map((p) => p.documentId)).toEqual(["earlier", "mri", "other"]);
   });
   it("filters by person, specialty, doctor and exam type", () => {
     expect(filterExamRequests(requests, { doctor: doctorKey("Ana Costa") }).map((r) => r.id)).toEqual(["a", "b"]);

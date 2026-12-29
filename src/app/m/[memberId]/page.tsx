@@ -11,6 +11,8 @@ import { Badge, Card, EmptyState, StatusPill } from "@/components/ui";
 import { NeedsAttention } from "@/components/member/NeedsAttention";
 import { DueExamList } from "@/components/member/DueExams";
 import { AddReminder } from "@/components/client/ReminderForms";
+import { PendingExamCheck } from "@/components/client/PendingExams";
+import { pendingCheck } from "@/lib/documents/pending-check";
 import { ExamStatusBadge } from "@/components/client/ExamProgress";
 import { describeProgress } from "@/lib/domain/exams";
 
@@ -47,6 +49,7 @@ export default async function MemberOverview({ params }: { params: Promise<{ mem
   const ownReminders = dueExams({ reminders, preventive: [], requestedExams: [] });
   const dueReminders = dueNow(ownReminders);
   const shownReminders = dueReminders.length > 0 ? dueReminders : ownReminders.slice(0, 3);
+  const check = canWrite ? pendingCheck(subject.id, { requests, reminders, documents: docs }) : null;
   const base = `/m/${subject.id}`;
 
   return (
@@ -74,6 +77,7 @@ export default async function MemberOverview({ params }: { params: Promise<{ mem
           )}
         </Card>
       )}
+      {canWrite && <PendingExamCheck checks={check ? [check] : []} />}
       {openExams.length > 0 && (
         <Card
           title={`Exams to do (${openExams.length})`}

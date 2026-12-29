@@ -3,6 +3,8 @@ import { requireSuperAdmin } from "@/lib/auth/viewer";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { examReminders, examRequests, listMembers, resultDocuments } from "@/lib/data/queries";
 import { ButtonLink, PageHeader } from "@/components/ui";
+import { PendingExamCheck } from "@/components/client/PendingExams";
+import { pendingCheck } from "@/lib/documents/pending-check";
 import { ExamRequestsBoard, type ExamRequestParams } from "@/components/member/ExamRequestsBoard";
 
 export const metadata: Metadata = { title: "Exam Requests" };
@@ -16,6 +18,11 @@ export default async function FamilyExamRequestsPage({ searchParams }: { searchP
     examRequests(supabase), listMembers(supabase), resultDocuments(supabase), examReminders(supabase),
   ]);
 
+  const checks = viewer.viewAs ? [] : members.flatMap((m) => {
+    const check = pendingCheck(m.id, { requests, reminders, documents: results });
+    return check ? [{ ...check, person: m.display_name }] : [];
+  });
+
   return (
     <>
       <PageHeader
@@ -23,6 +30,7 @@ export default async function FamilyExamRequestsPage({ searchParams }: { searchP
         subtitle="Exams the family's doctors have asked for. Upload a request and it is read, filed under the person it names and listed here."
         actions={<ButtonLink href="/admin/upload">+ Upload exam request</ButtonLink>}
       />
+      <div className="mb-4 empty:hidden"><PendingExamCheck checks={checks} /></div>
       <ExamRequestsBoard
         requests={requests}
         basePath="/admin/exam-requests"
