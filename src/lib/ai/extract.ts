@@ -12,6 +12,15 @@ import { WordDocumentError, wordDocumentText } from "@/lib/documents/word";
 
 export const EXTRACTION_MODEL = "claude-opus-5-5";
 
+/**
+ * The most Claude may write for one document, its thinking included. A lab
+ * report of several pages needs far more than a short one; only what is
+ * written is paid for.
+ */
+const MAX_TOKENS = 64_000;
+/** Stop before the route's own limit (300 s), so the person is told why. */
+const TIME_LIMIT_MS = 270_000;
+
 const ResultSchema = z.object({
   analyte_name: z.string().describe("Test name exactly as printed"),
   specimen: z.enum(["blood", "urine", "stool", "other"]).nullable().describe("Sample the test was done on; null if not clear"),
@@ -104,6 +113,25 @@ export async function documentSource(bytes: Uint8Array, mimeType: string) {
 }
 
 /**
+ * What Claude wrote, checked against the schema; null when it isn't usable.
+ * When a fallback model took over mid-answer, it either went on from the
+ * unfinished text or started again after it.
+ */
+function parseAnswer(content: Anthropic.Beta.BetaContentBlock[]): Extraction | null {
+  const textOf = (blocks: typeof content) => blocks.map((b) => (b.type === "text" ? b.text : "")).join("");
+  const lastSwitch = content.map((b) => b.type).lastIndexOf("fallback");
+  for (const text of new Set([textOf(content), textOf(content.slice(lastSwitch + 1))])) {
+    try {
+      const parsed = ExtractionSchema.safeParse(JSON.parse(text));
+      if (parsed.success) return parsed.data;
+    } catch {
+      // Not JSON: the next one, if any.
+    }
+  }
+  return null;
+}
+
+/**
  * Extracts identity, classification and results from one document. The file
  * is sent to the Claude API for this request only; nothing is stored there.
  */
@@ -120,17 +148,22 @@ export async function extractDocument(input: {
   const client = new Anthropic();
   const source = await documentSource(input.bytes, input.mimeType);
 
+  // The schema is sent without the SDK's own parsing, which throws on an
+  // unfinished answer before stop_reason can say why it is unfinished.
+  const { type, schema } = betaZodOutputFormat(ExtractionSchema);
+  const signal = AbortSignal.timeout(TIME_LIMIT_MS);
   const started = Date.now();
   let message;
   try {
-    message = await fastOrStandard((speed, options) => client.beta.messages.parse({
+    // Streamed, as the API asks for answers that may be this long.
+    message = await fastOrStandard((speed, options) => client.beta.messages.stream({
       ...speed,
       model: EXTRACTION_MODEL,
-      max_tokens: 16000,
+      max_tokens: MAX_TOKENS,
       // If a safety classifier declines, retry on Anthropic's recommended fallback model.
       betas: ["server-side-fallback-2026-07-01"],
       fallbacks: "default",
-      output_config: { effort: "high", format: betaZodOutputFormat(ExtractionSchema) },
+      output_config: { effort: "high", format: { type, schema } },
       system: systemPrompt(input.biomarkers),
       messages: [
         {
@@ -138,20 +171,22 @@ export async function extractDocument(input: {
           content: [source, { type: "text", text: `File name: ${input.filename}\nExtract this document.` }],
         },
       ],
-    }, options));
+    }, { ...options, signal }).finalMessage());
   } catch (error) {
+    if (signal.aborted) throw new ExtractionError("Reading this document took too long. Try again, or split it into smaller files.");
     if (error instanceof Anthropic.RateLimitError) throw new ExtractionError("The document reader is busy. Try again in a minute.");
     if (error instanceof Anthropic.BadRequestError) throw new ExtractionError("This file could not be read. Is it a valid PDF or image?");
     if (error instanceof Anthropic.AuthenticationError) throw new ExtractionError("Document reading is not configured (Anthropic API key).");
-    if (error instanceof Anthropic.APIError) throw new ExtractionError("The document reader is unavailable right now. Try again shortly.");
+    if (error instanceof Anthropic.AnthropicError) throw new ExtractionError("The document reader is unavailable right now. Try again shortly.");
     throw error;
   }
 
   // How long readings take, for tuning. Nothing about the document itself.
-  console.info(`Document read in ${((Date.now() - started) / 1000).toFixed(1)}s (${message.usage.input_tokens} tokens in, ${message.usage.output_tokens} out, ${message.usage.speed ?? "standard"} speed)`);
+  console.info(`Document read in ${((Date.now() - started) / 1000).toFixed(1)}s (${message.usage.input_tokens} tokens in, ${message.usage.output_tokens} out, ${message.usage.speed ?? "standard"} speed, ${message.stop_reason})`);
 
   if (message.stop_reason === "refusal") throw new ExtractionError("This document could not be processed automatically.");
   if (message.stop_reason === "max_tokens") throw new ExtractionError("This document is too long to process in one go.");
-  if (!message.parsed_output) throw new ExtractionError("The document could not be read.");
-  return message.parsed_output;
+  const extraction = parseAnswer(message.content);
+  if (!extraction) throw new ExtractionError("The document could not be read completely. Try again.");
+  return extraction;
 }

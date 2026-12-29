@@ -34,6 +34,8 @@ export function fromDbError(error: PostgrestError | null): ApiError | null {
     case "55000":
       return new ApiError(409, error.message);
     default:
+      // Otherwise nothing says what went wrong. The code only: a message can quote the row.
+      console.error("Unexpected database error", error.code);
       return new ApiError(500, "Something went wrong. Please try again.");
   }
 }
