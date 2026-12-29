@@ -4,13 +4,13 @@ import { notFound } from "next/navigation";
 import { requireSuperAdmin } from "@/lib/auth/viewer";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { documentReview, loadDocument } from "@/lib/documents/pipeline";
-import { listMembers, memberResults } from "@/lib/data/queries";
+import { examReminders, listMembers, memberResults } from "@/lib/data/queries";
 import { ApiError } from "@/lib/api";
 import { documentTypeInfo } from "@/lib/domain/taxonomy";
 import { reminderFromDocument } from "@/lib/domain/reminders";
 import { Elapsed, RefreshUntilRead } from "@/components/client/Pending";
 import { isBeingRead } from "@/lib/documents/review";
-import { AddReminder } from "@/components/client/ReminderForms";
+import { AddReminder, RequestDueDate } from "@/components/client/ReminderForms";
 import { formatDate, formatDateTime, formatRange, formatValue } from "@/lib/format";
 import { Badge, Card, FlagBadge, OriginalFileLinks, Spinner, PageHeader, buttonClass } from "@/components/ui";
 import { ActionButton } from "@/components/client/ActionButton";
@@ -82,9 +82,12 @@ export default async function DocumentPage({ params, searchParams }: { params: P
   const results = (await memberResults(supabase, doc.member_id!)).filter((r) => r.source_document_id === doc.id);
   const { data: exams } = await supabase
     .from("requested_exams")
-    .select("id, exam_name, exam_type, body_site")
+    .select("id, exam_name, exam_type, body_site, status")
     .eq("source_document_id", doc.id)
     .order("sort_order");
+  const isExamRequest = doc.document_type === "exam_request";
+  const openExams = (exams ?? []).filter((e) => e.status !== "done").length;
+  const requestDue = isExamRequest ? (await examReminders(supabase, doc.member_id!)).find((r) => r.request_document_id === doc.id && !r.done) : undefined;
   return (
     <>
       {copyNotice}
@@ -104,7 +107,7 @@ export default async function DocumentPage({ params, searchParams }: { params: P
         <Card title="Details" className="lg:col-span-2">
           <DetailsEditor
             documentId={doc.id} documentType={doc.document_type} title={doc.title} documentDate={doc.document_date} provider={doc.provider}
-            doctorName={doc.doctor_name} specialty={doc.specialty} requestedExams={exams ?? []}
+            doctorName={doc.doctor_name} specialty={doc.specialty} requestedExams={(exams ?? []).map((e) => ({ id: e.id, exam_name: e.exam_name, exam_type: e.exam_type, body_site: e.body_site }))}
           />
         </Card>
         <Card title="Identity">
@@ -134,10 +137,17 @@ export default async function DocumentPage({ params, searchParams }: { params: P
             </table>
           )}
         </Card>
-        <Card title="When is it due again?">
-          <p className="mb-3 text-sm text-ink-2">Set the date of the next one and it appears in Reminders.</p>
-          <AddReminder people={[{ id: doc.member_id!, display_name: owner?.display_name ?? "" }]} initial={reminderFromDocument(doc.document_type, doc.title)} />
-        </Card>
+        {isExamRequest ? (
+          <Card title="When are these exams due?">
+            <p className="text-sm text-ink-2">{openExams > 0 ? "One date for the whole request. It appears in Reminders." : "No exams on this request are left to do."}</p>
+            {openExams > 0 && <RequestDueDate requestId={doc.id} memberId={doc.member_id!} dueOn={requestDue?.due_on ?? null} examCount={openExams} canUpdate />}
+          </Card>
+        ) : (
+          <Card title="When is it due again?">
+            <p className="mb-3 text-sm text-ink-2">Set the date of the next one and it appears in Reminders.</p>
+            <AddReminder people={[{ id: doc.member_id!, display_name: owner?.display_name ?? "" }]} initial={reminderFromDocument(doc.document_type, doc.title)} />
+          </Card>
+        )}
         <Card title="Wrong person?">
           <p className="mb-3 text-sm text-ink-2">Move this document and its results to the right family member. Access changes immediately.</p>
           <MoveDocumentForm documentId={doc.id} currentMemberId={doc.member_id!} members={members.map((m) => ({ id: m.id, display_name: m.display_name }))} identity={doc.identity_assessment} />

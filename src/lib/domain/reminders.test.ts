@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { canAnswerReminder, completeReminder, daysUntil, describeDue, describeRepeat, dueExams, dueNow, dueStatus, REMINDER_TYPE_CODES, reminderFor, reminderFromDocument, reminderSuggestions, type ExamReminder } from "./reminders";
+import { canAnswerReminder, completeReminder, daysUntil, describeDue, describeRepeat, dueExams, dueNow, dueStatus, REMINDER_TYPE_CODES, reminderFor, reminderFromDocument, reminderSuggestions, requestReminderDetails, type ExamReminder } from "./reminders";
 import type { PreventiveItem, PreventiveRule } from "./preventive";
 
 const today = new Date("2026-12-22T15:30:00Z");
@@ -29,6 +29,16 @@ describe("what a reminder is for", () => {
     expect(reminderFor(list, "m", "ECOGRAFIA RENAL")?.id).toBe("a");
     expect(reminderFor(list, "someone else", "Ecografia renal")).toBeUndefined();
     expect(reminderFor(list, "m", "RM joelho")).toBeUndefined();
+  });
+
+  it("keeps a whole request's due date apart from an exam of the same name", () => {
+    expect(reminderFor([reminder({ title: "Blood Test requested", request_document_id: "d" })], "m", "Blood Test requested")).toBeUndefined();
+  });
+
+  it("names a whole request by its kind of exam and doctor", () => {
+    const blood = { exam_type: "blood_test" };
+    expect(requestReminderDetails([blood, blood], " Ana Costa ")).toEqual({ title: "Blood test requested by Ana Costa", exam_type: "blood_test" });
+    expect(requestReminderDetails([blood, { exam_type: "ecg" }], null)).toEqual({ title: "Exams requested", exam_type: "other" });
   });
 });
 

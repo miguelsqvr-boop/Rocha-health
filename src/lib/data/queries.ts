@@ -99,10 +99,14 @@ export async function examRequests(supabase: ServerSupabase, memberId?: string):
 
 /** When exams are due, soonest first: the family's (through RLS), or one person's. */
 export async function examReminders(supabase: ServerSupabase, memberId?: string): Promise<ExamReminder[]> {
-  let query = supabase.from("exam_reminders").select(EXAM_REMINDER_COLUMNS);
-  if (memberId) query = query.eq("member_id", memberId);
-  const { data } = await query.order("due_on");
-  return (data ?? []) as ExamReminder[];
+  const read = (columns: string) => {
+    const query = supabase.from("exam_reminders").select(columns);
+    return (memberId ? query.eq("member_id", memberId) : query).order("due_on");
+  };
+  let { data, error } = await read(EXAM_REMINDER_COLUMNS);
+  // Before migration 20261229000100 is applied, the other reminders still show.
+  if (error?.code === "42703") ({ data, error } = await read(EXAM_REMINDER_COLUMNS.replace(", request_document_id", "")));
+  return (data ?? []) as unknown as ExamReminder[];
 }
 
 export async function memberResults(supabase: ServerSupabase, memberId: string): Promise<ResultRow[]> {

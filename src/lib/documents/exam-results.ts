@@ -45,13 +45,14 @@ async function openExams(supabase: ServerSupabase, memberId: string, ids?: strin
 async function openReminders(supabase: ServerSupabase, memberId: string, ids?: string[]): Promise<OpenReminder[]> {
   let query = supabase
     .from("exam_reminders")
-    .select("id, title, exam_type, due_on, repeat_months, last_done_on, created_at")
+    .select("*")
     .eq("member_id", memberId)
     .eq("done", false);
   if (ids) query = query.in("id", ids);
   const { data, error } = await query;
   if (error) throw error;
-  return (data ?? []) as OpenReminder[];
+  // A whole request's due date waits for its exams, not for a result of its own.
+  return ((data ?? []) as (OpenReminder & { request_document_id?: string | null })[]).filter((r) => !r.request_document_id);
 }
 
 interface Match {

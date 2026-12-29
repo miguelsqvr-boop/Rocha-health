@@ -17,9 +17,10 @@ export const PATCH = route({ mutates: true }, async ({ supabase }, request: Requ
   let update: Record<string, unknown>;
   if ("doneOn" in input) {
     if (isFutureDate(input.doneOn)) throw new ApiError(400, "An exam can't be done on a future date.");
-    const { data: reminder, error } = await supabase.from("exam_reminders").select("due_on, repeat_months").eq("id", id).maybeSingle();
+    const { data: reminder, error } = await supabase.from("exam_reminders").select("*").eq("id", id).maybeSingle();
     throwIfDbError(error);
     if (!reminder) throw new ApiError(404, NOT_FOUND);
+    if (reminder.request_document_id) throw new ApiError(400, "Mark its exams as done under Exam Requests.");
     update = completeReminder(reminder, input.doneOn);
   } else if ("done" in input) {
     update = { done: false, last_done_on: null };

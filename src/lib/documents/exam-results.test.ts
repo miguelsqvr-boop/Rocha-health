@@ -128,6 +128,11 @@ describe("pendingCheck", () => {
     expect(pendingCheck("m1", { requests: [request("to_do")], reminders: [], documents: [] })).toBeNull();
     expect(pendingCheck("m2", { requests: [request("to_do")], reminders: [], documents })).toBeNull();
   });
+  it("leaves out a whole request's due date: only its exams have results", () => {
+    const due = { id: "r1", member_id: "m1", title: "Exams requested", exam_type: "mri", due_on: "2027-01-01", done: false };
+    expect(pendingCheck("m1", { requests: [], reminders: [{ ...due, request_document_id: "q1" }], documents })).toBeNull();
+    expect(pendingCheck("m1", { requests: [], reminders: [due], documents })).not.toBeNull();
+  });
   it("changes with a new document, not with the order", () => {
     const more = [...documents, { id: "d2", member_id: "m1", document_type: "mri", document_date: "2026-12-03" }];
     const key = (d: typeof documents) => pendingCheck("m1", { requests: [request("to_do")], reminders: [], documents: d })!.key;

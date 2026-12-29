@@ -7,7 +7,6 @@ import { describeProgress, EXAM_STATUSES, type ExamProgressValue, type ExamStatu
 import { formatDate } from "@/lib/format";
 import { Badge, buttonClass, cx, inputClass } from "@/components/ui";
 import { callApi } from "./api";
-import { AddReminder } from "./ReminderForms";
 
 const today = () => new Date().toLocaleDateString("en-CA"); // YYYY-MM-DD, local time
 
@@ -43,10 +42,8 @@ export function ExamProgressRow(props: {
   resultDocumentId: string | null;
   /** Documents of the same person that could be this exam's result. */
   resultChoices: ResultChoice[];
-  /** Whose exam it is, and its type: what a due date is set for. */
-  person: { id: string; display_name: string };
-  examType: string;
-  /** Due date already set in Reminders. */
+  memberId: string;
+  /** Due date set for this exam alone, in Reminders (usually the whole request has one). */
   dueOn: string | null;
 }) {
   const [editing, setEditing] = useState<ExamStatus | null>(null);
@@ -62,7 +59,7 @@ export function ExamProgressRow(props: {
       <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 pl-1 text-xs text-ink-2">
         <span>{describeProgress(v, { withStatus: false })}</span>
         {props.dueOn && v.status !== "done" && (
-          <Link href={`/m/${props.person.id}/reminders`} className="tap text-accent">Due {formatDate(props.dueOn)}</Link>
+          <Link href={`/m/${props.memberId}/reminders`} className="tap text-accent">Due {formatDate(props.dueOn)}</Link>
         )}
         {v.notes && <span className="italic">“{v.notes}”</span>}
         {props.resultDocumentId && (
@@ -87,11 +84,6 @@ export function ExamProgressRow(props: {
           </span>
         )}
       </div>
-      {props.canUpdate && !editing && v.status === "to_do" && !props.dueOn && (
-        <div className="flex flex-wrap text-xs">
-          <AddReminder compact label="Set due date" people={[props.person]} initial={{ title: props.name, exam_type: props.examType }} />
-        </div>
-      )}
       {editing && (
         <ProgressForm
           examIds={[props.examId]}

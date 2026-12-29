@@ -35,6 +35,8 @@ export interface ExamReminder {
   last_done_on: string | null;
   /** A one-off that was done. */
   done: boolean;
+  /** The exam request it is the due date of, for all its exams together. */
+  request_document_id?: string | null;
 }
 
 export type DueStatus = "overdue" | "due_soon" | "later";
@@ -168,10 +170,18 @@ export function describeRepeat(months: number | null): string | null {
   return months === 1 ? "every month" : `every ${months} months`;
 }
 
-/** The open reminder set for an exam of this name, if any. */
-export function reminderFor<R extends Pick<ExamReminder, "member_id" | "title" | "done">>(reminders: R[], memberId: string, examName: string): R | undefined {
+/** The open reminder set for an exam of this name, if any (not a whole request's). */
+export function reminderFor<R extends Pick<ExamReminder, "member_id" | "title" | "done" | "request_document_id">>(reminders: R[], memberId: string, examName: string): R | undefined {
   const name = normalizeText(examName);
-  return reminders.find((r) => !r.done && r.member_id === memberId && normalizeText(r.title) === name);
+  return reminders.find((r) => !r.done && !r.request_document_id && r.member_id === memberId && normalizeText(r.title) === name);
+}
+
+/** What a whole exam request's reminder is called: "Blood test requested by Ana Costa". */
+export function requestReminderDetails(exams: { exam_type: string }[], doctorName: string | null): { title: string; exam_type: string } {
+  const types = new Set(exams.map((e) => e.exam_type));
+  const type = types.size === 1 ? [...types][0] : "other";
+  const what = type === "other" ? "Exams" : reminderTypeLabel(type);
+  return { title: `${what} requested${doctorName?.trim() ? ` by ${doctorName.trim()}` : ""}`, exam_type: type };
 }
 
 const APPOINTMENT_DOCUMENTS: Record<string, string> = {
