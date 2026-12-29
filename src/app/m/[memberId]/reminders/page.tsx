@@ -7,6 +7,8 @@ import { dueExams, dueNow, reminderSuggestions } from "@/lib/domain/reminders";
 import { formatDate } from "@/lib/format";
 import { Card, EmptyState } from "@/components/ui";
 import { AddReminder, ReminderActions } from "@/components/client/ReminderForms";
+import { PendingExamCheck } from "@/components/client/PendingExams";
+import { pendingCheck } from "@/lib/documents/pending-check";
 import { DueExamList } from "@/components/member/DueExams";
 
 /** When this person's exams are due: due now, coming up, and done. */
@@ -25,6 +27,7 @@ export default async function RemindersPage({ params }: { params: Promise<{ memb
       results: results.map((r) => ({ biomarker_code: r.biomarker?.code ?? null, result_date: r.result_date })),
     }),
   });
+  const check = canWrite ? pendingCheck(subject.id, { requests, reminders, documents }) : null;
   const rows = (list: typeof items) => list.map((item) => ({ item, member: subject }));
   const due = dueNow(items);
   const later = items.filter((i) => i.status === "later");
@@ -39,6 +42,7 @@ export default async function RemindersPage({ params }: { params: Promise<{ memb
         </p>
         {canWrite && <AddReminder people={[{ id: subject.id, display_name: subject.display_name }]} suggestions={reminderSuggestions(requestedExams)} />}
       </Card>
+      {canWrite && <PendingExamCheck checks={check ? [check] : []} />}
       <Card title={`Due now (${due.length})`}>
         {due.length === 0 ? <EmptyState title="Nothing due in the next two months" /> : <DueExamList rows={rows(due)} canUpdate={canWrite} />}
       </Card>

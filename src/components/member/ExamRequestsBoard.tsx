@@ -16,7 +16,8 @@ import {
 import { reminderFor, type ExamReminder } from "@/lib/domain/reminders";
 import { formatDate } from "@/lib/format";
 import { Avatar, Badge, Card, EmptyState, cx } from "@/components/ui";
-import { ExamProgressRow, FindResults, MarkAllDone, type ResultChoice } from "@/components/client/ExamProgress";
+import { FindResults } from "@/components/client/PendingExams";
+import { ExamProgressRow, MarkAllDone, type ResultChoice } from "@/components/client/ExamProgress";
 import { documentTypeInfo } from "@/lib/domain/taxonomy";
 
 export interface ExamRequestParams extends ExamRequestFilters {
@@ -83,9 +84,9 @@ export function ExamRequestsBoard(props: {
   const names = new Map(members?.map((m) => [m.id, m]) ?? []);
   const choice = (d: ResultDocumentRow): ResultChoice => ({ id: d.id, label: d.title ?? documentTypeInfo(d.document_type).label, document_date: d.document_date });
   const resultById = new Map(props.results.map((d) => [d.id, choice(d)]));
-  // A request's possible results: the person's documents from a week before it on.
+  // A request's possible results: the person's documents from a year before it on.
   const choicesFor = (r: ExamRequestRow) => {
-    const from = r.document_date ? new Date(Date.parse(`${r.document_date}T00:00:00Z`) - 7 * 86_400_000).toISOString().slice(0, 10) : "";
+    const from = r.document_date ? new Date(Date.parse(`${r.document_date}T00:00:00Z`) - 365 * 86_400_000).toISOString().slice(0, 10) : "";
     return props.results.filter((d) => d.member_id === r.member_id && (!from || (d.document_date ?? "") >= from)).map(choice);
   };
   const examCount = shown.reduce((n, r) => n + r.requested_exams.length, 0);
@@ -215,7 +216,7 @@ export function ExamRequestsBoard(props: {
                         </ul>
                         {canUpdate && open.length > 0 && (
                           <div className="mt-1 flex flex-wrap items-center gap-2">
-                            <FindResults requestId={r.id} />
+                            <FindResults requestId={r.id} memberId={r.member_id} />
                             <MarkAllDone examIds={open.map((e) => e.id)} places={places} />
                           </div>
                         )}

@@ -12,7 +12,8 @@ const MatchSchema = z.object({
   matches: z.array(z.object({
     exam: z.string().describe("Exam label, e.g. E1"),
     document: z.string().describe("Document label, e.g. D2"),
-  })).describe("Only pairs where the document clearly reports that requested exam"),
+    certain: z.boolean().describe("true when the document clearly reports that exam; false when it probably does and a person should confirm"),
+  })).describe("Only pairs where the document clearly or probably reports that requested exam"),
 });
 
 export interface ExamToMatch {
@@ -39,11 +40,11 @@ export interface DocumentToMatch {
 
 const SYSTEM = `You match exams a doctor requested with the documents that report their results, in one person's private health record.
 
-For each requested exam, decide which of the listed documents, if any, is its result: the report of that same exam (same kind of test and, for imaging, the same body area). A lab report is the result of each requested analysis it contains: "Hemograma" or "Hemograma completo" is reported by blood count values (haemoglobin, leukocytes, platelets), "Perfil lipídico" by cholesterol and triglycerides, and so on. Names may be in Portuguese or English.
+For each requested exam, decide which of the listed documents, if any, is its result: the report of that same exam (same kind of test and, for imaging, the same body area). A lab report is the result of each requested analysis it contains: "Hemograma" or "Hemograma completo" is reported by blood count values (haemoglobin, leukocytes, platelets), "Perfil lipídico" by cholesterol and triglycerides, and so on. Names may be in Portuguese or English. One report can be the result of several requested exams: a pelvic and prostate ultrasound ("ecografia pélvica e prostática", "ecografia vesico-prostática") is the result of a requested pelvic ultrasound and of a requested prostate ultrasound.
 
 Some entries are reminders the family wrote themselves, marked "reminder, due …". Their names can be loose: "Blood test" or "Análises de rotina" is reported by any general blood test, "Annual ECG" by an ECG. One that names a specific test, body area or condition needs a document that reports exactly that.
 
-Be conservative: only return a pair when the document clearly reports that exam. Leave an exam out when unsure. Only use the pairs offered.`;
+Set certain to true only when the document clearly reports that exam: it is then marked as done. Set it to false when it probably is the same exam but something differs or is missing (the route, such as suprapubic or transrectal; the technique; a vague title; only part of what was asked): the person is then asked. Leave out exams the document doesn't report, such as another body area or another analysis. Only use the pairs offered.`;
 
 /**
  * Which documents report which requested exams, among the pairs allowed (by
@@ -54,7 +55,7 @@ export async function matchExamsToResults(input: {
   exams: ExamToMatch[];
   documents: DocumentToMatch[];
   allowed: { examId: string; documentId: string }[];
-}): Promise<{ examId: string; documentId: string }[]> {
+}): Promise<{ examId: string; documentId: string; certain: boolean }[]> {
   const examLabel = new Map(input.exams.map((e, i) => [e.id, `E${i + 1}`]));
   const docLabel = new Map(input.documents.map((d, i) => [d.id, `D${i + 1}`]));
   const allowed = new Set(input.allowed.map((p) => `${examLabel.get(p.examId)}|${docLabel.get(p.documentId)}`));
@@ -70,22 +71,26 @@ export async function matchExamsToResults(input: {
       d.tests.length ? `   Tests reported: ${d.tests.slice(0, 60).join("; ")}` : null,
     ].filter(Boolean).join("\n")),
     "",
-    `Pairs you may return: ${[...allowed].join(", ")}`,
+    "Documents you may pair each exam with:",
+    ...input.exams.map((e) => `${examLabel.get(e.id)}: ${input.allowed.filter((p) => p.examId === e.id).map((p) => docLabel.get(p.documentId)).join(", ")}`),
   ];
 
   const client = new Anthropic();
   const message = await client.beta.messages.parse({
     model: MATCH_MODEL,
-    max_tokens: 2000,
+    // Thinking counts towards this: too low, and the answer is cut off.
+    max_tokens: 16_000,
     betas: ["server-side-fallback-2026-07-01"],
     fallbacks: "default",
     output_config: { effort: "low", format: betaZodOutputFormat(MatchSchema) },
     system: SYSTEM,
     messages: [{ role: "user", content: lines.join("\n") }],
   });
+  // Never taken for "no matches": the caller says it couldn't be checked.
+  if (!message.parsed_output) throw new Error(`Matching exams gave no answer (${message.stop_reason})`);
   const examByLabel = new Map([...examLabel].map(([id, label]) => [label, id]));
   const docByLabel = new Map([...docLabel].map(([id, label]) => [label, id]));
-  return (message.parsed_output?.matches ?? [])
+  return message.parsed_output.matches
     .filter((m) => allowed.has(`${m.exam}|${m.document}`))
-    .map((m) => ({ examId: examByLabel.get(m.exam)!, documentId: docByLabel.get(m.document)! }));
+    .map((m) => ({ examId: examByLabel.get(m.exam)!, documentId: docByLabel.get(m.document)!, certain: m.certain }));
 }

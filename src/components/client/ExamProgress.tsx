@@ -237,31 +237,3 @@ function ProgressForm(props: {
     </form>
   );
 }
-
-/** "Find results": look for this request's results among the person's documents. */
-export function FindResults({ requestId }: { requestId: string }) {
-  const router = useRouter();
-  const [state, setState] = useState<{ busy: boolean; message: string | null }>({ busy: false, message: null });
-  async function find() {
-    setState({ busy: true, message: null });
-    const result = await callApi<{ linked?: { exam_name: string; document_title: string }[] }>("POST", "/api/exams/match", { requestId });
-    const linked = result.data.linked ?? [];
-    setState({
-      busy: false,
-      message: !result.ok
-        ? (result.data.error ?? "Could not look for results.")
-        : linked.length === 0
-          ? "No results found in the records yet."
-          : `Marked done: ${linked.map((l) => `${l.exam_name} (${l.document_title})`).join(", ")}.`,
-    });
-    if (linked.length > 0) router.refresh();
-  }
-  return (
-    <span className="inline-flex flex-wrap items-center gap-2">
-      <button type="button" disabled={state.busy} onClick={find} className="tap rounded-lg px-2 text-sm text-accent disabled:opacity-50">
-        {state.busy ? "Looking for results…" : "Find results"}
-      </button>
-      {state.message && <span role="status" className="text-xs text-ink-2">{state.message}</span>}
-    </span>
-  );
-}

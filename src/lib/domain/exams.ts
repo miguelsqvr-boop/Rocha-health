@@ -278,3 +278,20 @@ export function possibleResultPairs(exams: OpenExam[], documents: PossibleResult
   }
   return pairs;
 }
+
+const isImaging = (examType: string) => isExamType(examType) && EXAM_TYPES[examType].group === "imaging";
+
+/**
+ * Pairs outside possibleResultPairs() that a person may still recognise as
+ * the same exam: done up to a year before the request, more than two years
+ * after it, or filed under a neighbouring type (another kind of imaging, or
+ * "other"). These are only ever proposed, never marked done on their own.
+ */
+export function unlikelyResultPairs(exams: OpenExam[], documents: PossibleResult[]): { examId: string; documentId: string }[] {
+  const likely = new Set(possibleResultPairs(exams, documents).map((p) => `${p.examId}|${p.documentId}`));
+  return exams.flatMap((e) => documents.filter((d) => {
+    if (!d.document_date || likely.has(`${e.id}|${d.id}`)) return false;
+    const type = canReport(d.document_type, e.exam_type) || d.document_type === "other" || (isImaging(e.exam_type) && canReport(d.document_type, "other_imaging"));
+    return type && (!e.requested_on || days(d.document_date) - days(e.requested_on) >= -365);
+  }).map((d) => ({ examId: e.id, documentId: d.id })));
+}

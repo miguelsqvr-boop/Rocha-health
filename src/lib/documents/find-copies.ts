@@ -2,13 +2,13 @@ import "server-only";
 import { ApiError, throwIfDbError } from "@/lib/api";
 import type { ServerSupabase } from "@/lib/supabase/server";
 import { compareDocuments, type Comparison } from "@/lib/ai/compare-documents";
+import { allRows } from "@/lib/data/all-rows";
 import { listMembers } from "@/lib/data/queries";
 import { documentTypeInfo } from "@/lib/domain/taxonomy";
 import { duplicateStrength, groupCopies, mayBeCopy, resultAgreement, type CopyVerdict, type DuplicateResult, type FiledCandidate } from "./duplicates";
 import { BUCKET } from "./file-types";
 import type { CopyGroup, CopyItem, CopyScan } from "./review";
 
-const PAGE = 500;
 /** Pairs without results to compare are read side by side by Claude: at most this many, a few at a time. */
 const MAX_COMPARISONS = 60;
 const AT_ONCE = 5;
@@ -24,18 +24,6 @@ type Row = Omit<FiledCandidate, "results" | "patient_name" | "links" | "progress
   results: DuplicateResult[] | null;
 };
 type Doc = FiledCandidate & Pick<Row, "storage_path" | "mime_type">;
-
-/** Every row of a query: the API returns a limited number at a time, and a cut-off list would hide copies. */
-async function allRows<T>(page: (from: number, to: number) => PromiseLike<{ data: unknown; error: Parameters<typeof throwIfDbError>[0] }>): Promise<T[]> {
-  const rows: T[] = [];
-  for (;;) {
-    const { data, error } = await page(rows.length, rows.length + PAGE - 1);
-    throwIfDbError(error);
-    const batch = (data ?? []) as T[];
-    rows.push(...batch);
-    if (batch.length === 0) return rows;
-  }
-}
 
 /**
  * Documents that are in the records twice. Compared by their
