@@ -6,7 +6,7 @@ import {
   LAB_DOMAINS, fitnessStatus, labDomainStatus, needsAttention, sleepStatus, type AttentionItem, type DomainStatus, type ResultPoint,
 } from "@/lib/domain/health-summary";
 import { preventiveItems, type PreventiveItem } from "@/lib/domain/preventive";
-import { dueExams, type DueExam } from "@/lib/domain/reminders";
+import { bookableExams, dueExams, type DueExam } from "@/lib/domain/reminders";
 import { completeness, type CompletenessCheck } from "@/lib/domain/completeness";
 
 export interface MemberSnapshot {
@@ -96,7 +96,7 @@ export async function familySnapshot(supabase: ServerSupabase): Promise<MemberSn
       dueExams: dueExams({
         reminders: reminders.filter((r) => r.member_id === member.id),
         preventive,
-        requestedExams: requests.filter((r) => r.member_id === member.id).flatMap((r) => r.requested_exams),
+        requestedExams: bookableExams(requests.filter((r) => r.member_id === member.id)),
       }),
       completeness: completeness({
         hasLogin: member.status === "active",

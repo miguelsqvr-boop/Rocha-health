@@ -2,6 +2,9 @@ import { createHash } from "node:crypto";
 import type { ExamRequestRow, ResultDocumentRow } from "@/lib/data/types";
 import type { ExamReminder } from "@/lib/domain/reminders";
 
+/** Raised when what counts as a match changes, so everything is compared once more. */
+const RULES = 2;
+
 export interface PendingCheck {
   memberId: string;
   /** Changes whenever there is something new to compare. */
@@ -31,6 +34,6 @@ export function pendingCheck(
     .filter((d) => d.member_id === memberId && d.document_date && d.document_type !== "exam_request")
     .map((d) => [d.id, d.document_type, d.document_date].join("|"));
   if (open.length === 0 || results.length === 0) return null;
-  const key = createHash("sha256").update(JSON.stringify([open.sort(), results.sort()])).digest("hex").slice(0, 32);
+  const key = createHash("sha256").update(JSON.stringify([RULES, open.sort(), results.sort()])).digest("hex").slice(0, 32);
   return { memberId, key };
 }

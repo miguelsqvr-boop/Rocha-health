@@ -2,7 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
-import type { PossiblyDone } from "@/lib/documents/review";
+import { describeMissing, type PossiblyDone } from "@/lib/documents/review";
 import type { PendingCheck } from "@/lib/documents/pending-check";
 import { formatDate } from "@/lib/format";
 import { buttonClass, Spinner } from "@/components/ui";
@@ -99,7 +99,7 @@ function PossiblyDoneList<T extends PossiblyDone & { memberId: string; person?: 
   async function confirm(item: T) {
     setBusy(item.id);
     setError(null);
-    const result = await callApi("POST", "/api/exams/complete", { memberId: item.memberId, kind: item.kind, id: item.id, documentId: item.document_id });
+    const result = await callApi("POST", "/api/exams/complete", { memberId: item.memberId, kind: item.kind, ids: item.ids, documentId: item.document_id });
     setBusy(null);
     if (!result.ok) return setError(result.data.error ?? "Could not save.");
     onAnswered(item);
@@ -116,13 +116,14 @@ function PossiblyDoneList<T extends PossiblyDone & { memberId: string; person?: 
       <p className="text-ink-2">These are still to do, but a document in the records may be their result.</p>
       <ul className="mt-2 divide-y divide-border">
         {items.map((item) => (
-          <li key={`${item.id}|${item.document_id}`} className="flex flex-wrap items-center gap-x-4 gap-y-2 py-3">
+          <li key={`${item.memberId}|${item.id}|${item.document_id}`} className="flex flex-wrap items-center gap-x-4 gap-y-2 py-3">
             <div className="min-w-0 flex-1 basis-64 break-words">
               <p className="text-ink">{item.person && `${item.person}: `}{item.name} <span className="text-ink-2">· {item.detail}</span></p>
               <p className="text-ink-2">
                 Possible result:{" "}
                 <a href={`/api/documents/${item.document_id}/file`} target="_blank" rel="noreferrer" className="tap text-accent">{item.document_title} · {formatDate(item.document_date)}</a>
               </p>
+              {item.missing.length > 0 && <p className="text-ink-2">{describeMissing(item.missing)}</p>}
             </div>
             <div className="flex flex-wrap gap-2">
               <button type="button" disabled={busy !== null} className={buttonClass.primary} onClick={() => confirm(item)}>{busy === item.id && <Spinner />}Yes, it&apos;s done</button>

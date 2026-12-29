@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { canAnswerReminder, completeReminder, daysUntil, describeDue, describeRepeat, dueExams, dueNow, dueStatus, REMINDER_TYPE_CODES, reminderFor, reminderFromDocument, reminderSuggestions, requestReminderDetails, type ExamReminder } from "./reminders";
+import { bookableExams, canAnswerReminder, completeReminder, daysUntil, describeDue, describeRepeat, dueExams, dueNow, dueStatus, REMINDER_TYPE_CODES, reminderFor, reminderFromDocument, reminderSuggestions, requestReminderDetails, type ExamReminder } from "./reminders";
 import type { PreventiveItem, PreventiveRule } from "./preventive";
 
 const today = new Date("2026-12-22T15:30:00Z");
@@ -102,6 +102,17 @@ describe("exam reminders", () => {
       ["reminder", "Colonoscopy", "later"],
     ]);
     expect(dueNow(items)).toHaveLength(3);
+  });
+
+  it("lists lab tests of one request booked together as one appointment", () => {
+    const booked = (id: string, exam_name: string, exam_type: string, event_date = "2026-12-28") => ({ id, exam_name, exam_type, body_site: null, status: "scheduled", event_date, event_time: null, place: "CUF" });
+    const requests = [
+      { requested_exams: [booked("1", "TSH", "blood_test"), booked("2", "Urina II", "urine_test"), booked("3", "Ferritina", "blood_test", "2026-12-30"), booked("4", "Ecografia", "ultrasound")] },
+      { requested_exams: [booked("5", "TSH", "blood_test")] },
+    ];
+    expect(bookableExams(requests).map((e) => [e.exam_name, e.event_date])).toEqual([
+      ["Lab tests (2)", "2026-12-28"], ["Ferritina", "2026-12-30"], ["Ecografia", "2026-12-28"], ["TSH", "2026-12-28"],
+    ]);
   });
 
   it("says when in plain words", () => {

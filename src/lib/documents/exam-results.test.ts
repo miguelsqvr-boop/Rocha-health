@@ -40,14 +40,14 @@ function database(tables: Record<string, Row[]>) {
 }
 
 const exam = (id: string, more: Row = {}) => ({
-  id, member_id: "m1", exam_name: `Exam ${id}`, exam_type: "ultrasound", body_site: null, status: "to_do", updated_at: null,
+  id, member_id: "m1", source_document_id: "r1", exam_name: `Exam ${id}`, exam_type: "ultrasound", body_site: null, status: "to_do", updated_at: null,
   request: { document_date: "2026-12-01", doctor_name: "Dr. Costa" }, ...more,
 });
 const report = (id: string, date: string | null, more: Row = {}) => ({
   id, member_id: "m1", status: "filed", document_type: "ultrasound", title: `Report ${id}`, document_date: date, provider: null, summary: null, ...more,
 });
 /** Claude finds every pair it is offered. */
-const findsAll = (certain: boolean) => match.mockImplementation(async (i: { allowed: object[] }) => i.allowed.map((p) => ({ ...p, certain })));
+const findsAll = (certain: boolean) => match.mockImplementation(async (i: { allowed: object[] }) => i.allowed.map((p) => ({ ...p, certain, missing: [] })));
 
 beforeEach(() => { vi.stubEnv("ANTHROPIC_API_KEY", "test"); });
 afterEach(() => { match.mockReset(); vi.unstubAllEnvs(); vi.restoreAllMocks(); });
@@ -72,7 +72,7 @@ describe("exams to do whose result is already in the records", () => {
       const check = await checkPendingExams(db.client, { memberId: "m1" });
       expect(check.linked).toEqual([]);
       expect(check.suggestions).toEqual([{
-        kind: "request", id: "e1", name: "Exam e1", detail: "Requested 1 Dec 2026 by Dr. Costa",
+        kind: "request", id: "e1", ids: ["e1"], missing: [], name: "Exam e1", detail: "Requested 1 Dec 2026 by Dr. Costa",
         document_id: "d1", document_title: "Report d1", document_date: c.doc.document_date,
       }]);
       expect(db.rpc).not.toHaveBeenCalled();
@@ -92,7 +92,7 @@ describe("exams to do whose result is already in the records", () => {
     expect(match).not.toHaveBeenCalled();
   });
   it("prefers a sure result to a more recent possible one", async () => {
-    match.mockResolvedValue([{ examId: "e1", documentId: "new", certain: false }, { examId: "e1", documentId: "sure", certain: true }]);
+    match.mockResolvedValue([{ examId: "e1", documentId: "new", certain: false, missing: [] }, { examId: "e1", documentId: "sure", certain: true, missing: [] }]);
     const db = database({ requested_exams: [exam("e1")], documents: [report("new", "2026-12-20"), report("sure", "2026-12-10")] });
     expect((await checkPendingExams(db.client, { memberId: "m1" })).linked.map((l) => l.document_title)).toEqual(["Report sure"]);
   });
@@ -104,18 +104,34 @@ describe("exams to do whose result is already in the records", () => {
     await expect(linkExamResults(database(tables()).client, { memberId: "m1" })).resolves.toBeUndefined();
   });
   it("shows them while a request is reviewed, by position, changing nothing", async () => {
-    match.mockImplementation(async (i: { allowed: { examId: string }[] }) => i.allowed.filter((p) => p.examId === "1").map((p) => ({ ...p, certain: true })));
+    match.mockImplementation(async (i: { allowed: { examId: string }[] }) => i.allowed.filter((p) => p.examId === "1").map((p) => ({ ...p, certain: true, missing: [] })));
     const db = database({ documents: [report("d1", "2026-11-28"), report("undated", null)] });
     const exams = ["TSH", "Ecografia prostática"].map((exam_name) => ({ exam_name, exam_type: "ultrasound", body_site: null }));
     expect(await resultsOnFile(db.client, "m1", { date: "2026-12-01", doctor: null, exams })).toEqual([
-      { exam: 1, document_id: "d1", document_title: "Report d1", document_date: "2026-11-28", sure: true },
+      { exams: [1], missing: [], document_id: "d1", document_title: "Report d1", document_date: "2026-11-28", sure: true },
     ]);
     expect(db.rpc).not.toHaveBeenCalled();
   });
+  it("treats the lab tests of one prescription as one: compared, asked about and marked done together", async () => {
+    match.mockImplementation(async (i: { allowed: { examId: string }[] }) => i.allowed.map((p) => ({ ...p, certain: true, missing: p.examId === "lab:r1" ? ["TSH"] : [] })));
+    const lab = (id: string, exam_name: string, more: Row = {}) => exam(id, { exam_name, exam_type: "blood_test", ...more });
+    const db = database({
+      requested_exams: [lab("e1", "Hemograma"), lab("e2", "TSH"), lab("e3", "Urina tipo II", { exam_type: "urine_test" }), exam("e4"), lab("other", "TSH", { source_document_id: "r2" })],
+      documents: [report("d1", "2026-12-10", { document_type: "blood_test" })],
+    });
+    const check = await checkPendingExams(db.client, { memberId: "m1", documentIds: ["d1"] });
+    expect(match.mock.calls[0][0].exams.map((e: { tests?: string[]; name: string }) => e.tests ?? e.name)).toEqual([["Hemograma", "TSH", "Urina tipo II"], "TSH"]);
+    // Never marked done without asking, however sure; a single test still is.
+    expect(check.linked.map((l) => l.exam_name)).toEqual(["TSH"]);
+    expect(check.suggestions).toMatchObject([{ id: "lab:r1", ids: ["e1", "e2", "e3"], name: "Lab tests (3)", missing: ["TSH"], document_id: "d1" }]);
+    expect(await completeByChosenResults(db.client, "m1", [{ kind: "request", ids: ["e1", "e2", "e3"], documentId: "d1" }])).toEqual({ completed: ["Lab tests (3)"], failed: false });
+    expect(db.rpc).toHaveBeenLastCalledWith("link_exam_results", { p_exam_ids: ["e1", "e2", "e3"], p_document_id: "d1", p_automatic: false });
+    expect((await checkPendingExams(db.client, { memberId: "m1" })).suggestions).toEqual([]);
+  });
   it("only completes a confirmed exam with a document of the same person", async () => {
     const db = database({ requested_exams: [exam("e1"), exam("e2")], documents: [report("d1", "2026-06-10"), report("other", "2026-06-10", { member_id: "m2" })] });
-    expect(await completeByChosenResults(db.client, "m1", [{ kind: "request", id: "e1", documentId: "d1" }])).toEqual({ completed: ["Exam e1"], failed: false });
-    expect(await completeByChosenResults(db.client, "m1", [{ kind: "request", id: "e2", documentId: "other" }])).toEqual({ completed: [], failed: true });
+    expect(await completeByChosenResults(db.client, "m1", [{ kind: "request", ids: ["e1"], documentId: "d1" }])).toEqual({ completed: ["Exam e1"], failed: false });
+    expect(await completeByChosenResults(db.client, "m1", [{ kind: "request", ids: ["e2"], documentId: "other" }])).toEqual({ completed: [], failed: true });
     expect(db.rpc).toHaveBeenCalledTimes(1);
   });
 });

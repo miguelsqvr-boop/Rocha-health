@@ -23,96 +23,126 @@ export function ExamStatusBadge({ status }: { status: ExamStatus }) {
   return <Badge><span aria-hidden>○</span>To do</Badge>;
 }
 
-/**
- * One requested exam: its status, when and where, and (for the person and
- * the Super Admin) a quick way to change them: tap Done or Booked, adjust the
- * date and place, Save.
- */
-export function ExamProgressRow(props: {
-  examId: string;
+interface RequestedExam {
+  id: string;
   name: string;
-  typeLabel: string;
   bodySite: string | null;
   value: ExamProgressValue;
+  resultDocumentId: string | null;
+}
+
+/**
+ * One thing to do on a request, an exam or all its lab tests together: its
+ * status, when and where, and (for the person and the Super Admin) a quick way
+ * to change them: tap Done or Booked, adjust the date and place, Save.
+ */
+export function ExamProgressRow(props: {
+  name: string;
+  /** One exam, or the request's lab tests, which are updated together. */
+  exams: RequestedExam[];
+  status: ExamStatus;
+  typeLabels: string[];
   places: string[];
   canUpdate: boolean;
   dimmed?: boolean;
-  /** The linked result, if any (title and date as the viewer may see them). */
-  result: ResultChoice | null;
-  resultDocumentId: string | null;
-  /** Documents of the same person that could be this exam's result. */
+  /** The linked results (title and date as the viewer may see them). */
+  results: { id: string; choice: ResultChoice | null }[];
+  /** Documents of the same person that could be the result. */
   resultChoices: ResultChoice[];
   memberId: string;
-  /** Due date set for this exam alone, in Reminders (usually the whole request has one). */
+  /** Due date set for one of these exams alone, in Reminders (usually the whole request has one). */
   dueOn: string | null;
 }) {
   const [editing, setEditing] = useState<ExamStatus | null>(null);
-  const v = props.value;
+  const { exams, status } = props;
+  const several = exams.length > 1;
+  const done = exams.filter((e) => e.value.status === "done");
+  // What a change applies to: what is still open; once all is done, everything.
+  const targets = done.length < exams.length ? exams.filter((e) => e.value.status !== "done") : exams;
+  const v = targets.find((e) => e.value.status === status)?.value ?? exams[0].value;
+  const notes = [...new Set(exams.flatMap((e) => e.value.notes ?? []))];
+  const sameNotes = new Set(targets.map((e) => e.value.notes ?? "")).size === 1;
+  const linked = [...new Set(targets.map((e) => e.resultDocumentId))];
   return (
     <li className={cx("py-2", props.dimmed && "opacity-60")}>
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-        <ExamStatusBadge status={v.status} />
+        <ExamStatusBadge status={status} />
         <span className="text-ink">{props.name}</span>
-        {props.bodySite && <span className="text-ink-2">· {props.bodySite}</span>}
-        <span className="ml-auto"><Badge>{props.typeLabel}</Badge></span>
+        {!several && exams[0].bodySite && <span className="text-ink-2">· {exams[0].bodySite}</span>}
+        <span className="ml-auto flex flex-wrap gap-1">{props.typeLabels.map((label) => <Badge key={label}>{label}</Badge>)}</span>
       </div>
       <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 pl-1 text-xs text-ink-2">
         <span>{describeProgress(v, { withStatus: false })}</span>
-        {props.dueOn && v.status !== "done" && (
+        {several && done.length > 0 && done.length < exams.length && <span>{done.length} of {exams.length} tests already done</span>}
+        {props.dueOn && status !== "done" && (
           <Link href={`/m/${props.memberId}/reminders`} className="tap text-accent">Due {formatDate(props.dueOn)}</Link>
         )}
-        {v.notes && <span className="italic">“{v.notes}”</span>}
-        {props.resultDocumentId && (
-          <span>
+        {notes.map((note) => <span key={note} className="italic">“{note}”</span>)}
+        {props.results.map(({ id, choice }) => (
+          <span key={id}>
             Result:{" "}
-            <a href={`/api/documents/${props.resultDocumentId}/file`} target="_blank" rel="noreferrer" className="tap text-accent">
-              {props.result ? `${props.result.label} · ${formatDate(props.result.document_date)}` : "View"}
+            <a href={`/api/documents/${id}/file`} target="_blank" rel="noreferrer" className="tap text-accent">
+              {choice ? `${choice.label} · ${formatDate(choice.document_date)}` : "View"}
             </a>
           </span>
-        )}
+        ))}
         {props.canUpdate && !editing && (
           <span className="ml-auto flex gap-1">
-            {v.status !== "done" && (
+            {status !== "done" && (
               <button type="button" className="tap rounded-lg px-2 text-accent" onClick={() => setEditing("done")}>Mark done</button>
             )}
-            {v.status === "to_do" && (
+            {status === "to_do" && (
               <button type="button" className="tap rounded-lg px-2 text-accent" onClick={() => setEditing("scheduled")}>Booked</button>
             )}
-            {v.status !== "to_do" && (
-              <button type="button" className="tap rounded-lg px-2 text-accent" onClick={() => setEditing(v.status)}>Change</button>
+            {status !== "to_do" && (
+              <button type="button" className="tap rounded-lg px-2 text-accent" onClick={() => setEditing(status)}>Change</button>
             )}
           </span>
         )}
       </div>
+      {several && (
+        <details className="pl-1 text-xs text-ink-2">
+          <summary className="tap cursor-pointer text-accent">Show the {exams.length} tests</summary>
+          <ul className="space-y-1 pb-1">
+            {exams.map((e) => (
+              <li key={e.id} className="break-words">
+                {e.name}{done.length < exams.length && e.value.status === "done" && <span className="text-good-ink"> · done</span>}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
       {editing && (
         <ProgressForm
-          examIds={[props.examId]}
+          examIds={targets.map((e) => e.id)}
           initial={{ ...v, status: editing, event_date: v.event_date ?? (editing === "done" ? today() : null) }}
           places={props.places}
           onClose={() => setEditing(null)}
-          result={{ current: props.resultDocumentId, choices: props.resultChoices }}
+          title={several ? props.name : undefined}
+          keepNotes={!sameNotes}
+          result={linked.length === 1 ? { current: linked[0], choices: props.resultChoices } : undefined}
         />
       )}
     </li>
   );
 }
 
-/** "Mark all done" for the exams of one request that aren't done yet. */
-export function MarkAllDone({ examIds, places }: { examIds: string[]; places: string[] }) {
+/** "Mark all done" for what isn't done yet on one request; count: how many things to do that is. */
+export function MarkAllDone({ count, examIds, places }: { count: number; examIds: string[]; places: string[] }) {
   const [open, setOpen] = useState(false);
-  if (examIds.length < 2) return null;
+  if (count < 2) return null;
   return open ? (
     <ProgressForm
       examIds={examIds}
       initial={{ status: "done", event_date: today(), event_time: null, place: null, notes: null }}
       places={places}
       onClose={() => setOpen(false)}
-      title={`All ${examIds.length} remaining exams`}
+      title={`All ${count} remaining exams`}
       keepNotes
     />
   ) : (
     <button type="button" className="tap mt-1 rounded-lg px-2 text-sm text-accent" onClick={() => setOpen(true)}>
-      Mark all {examIds.length} as done…
+      Mark all {count} as done…
     </button>
   );
 }
@@ -123,9 +153,9 @@ function ProgressForm(props: {
   places: string[];
   onClose: () => void;
   title?: string;
-  /** Several exams at once: don't touch their individual notes. */
+  /** Several exams with different notes: don't touch them. */
   keepNotes?: boolean;
-  /** One exam: which document reports its result (for "done"). */
+  /** Which document reports the result (for "done"). */
   result?: { current: string | null; choices: ResultChoice[] };
 }) {
   const router = useRouter();

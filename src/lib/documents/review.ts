@@ -80,18 +80,32 @@ export interface DuplicateNotice {
 /** An exam still to do that a result being reviewed seems to report: saving the result marks it done. */
 export interface ExamToComplete {
   kind: "request" | "reminder";
+  /** What it goes by in a list. */
   id: string;
+  /** What is marked done: one reminder or exam, or all the open lab tests of a prescription. */
+  ids: string[];
   name: string;
   /** "Requested 3 Nov 2026 by Dr. Costa", "Reminder due 3 Jan 2027, every 6 months". */
   detail: string;
+  /** Tests of the prescription that the result doesn't report. */
+  missing: string[];
   /** False: probably its result, so it is offered unticked. */
   sure: boolean;
 }
 
+/** "Not found in this report: TSH, Ferritina" */
+export function describeMissing(missing: string[]): string | null {
+  if (missing.length === 0) return null;
+  const more = missing.length > 8 ? ` and ${missing.length - 8} more` : "";
+  return `Not found in this report: ${missing.slice(0, 8).join(", ")}${more}`;
+}
+
 /** A result already in the records for an exam on the request under review. */
 export interface ExamResultOnFile {
-  /** Position in the list of requested exams sent. */
-  exam: number;
+  /** Positions in the list of requested exams sent: one, or all its lab tests. */
+  exams: number[];
+  /** Lab tests on the request that the result doesn't report. */
+  missing: string[];
   document_id: string;
   document_title: string;
   document_date: string;

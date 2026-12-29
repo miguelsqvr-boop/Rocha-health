@@ -7,6 +7,7 @@ import { documentReview, loadDocument } from "@/lib/documents/pipeline";
 import { examReminders, listMembers, memberResults } from "@/lib/data/queries";
 import { ApiError } from "@/lib/api";
 import { documentTypeInfo } from "@/lib/domain/taxonomy";
+import { examItems } from "@/lib/domain/exams";
 import { reminderFromDocument } from "@/lib/domain/reminders";
 import { Elapsed, RefreshUntilRead } from "@/components/client/Pending";
 import { isBeingRead } from "@/lib/documents/review";
@@ -86,7 +87,7 @@ export default async function DocumentPage({ params, searchParams }: { params: P
     .eq("source_document_id", doc.id)
     .order("sort_order");
   const isExamRequest = doc.document_type === "exam_request";
-  const openExams = (exams ?? []).filter((e) => e.status !== "done").length;
+  const openExams = examItems(exams ?? []).filter((item) => item.status !== "done").length;
   const requestDue = isExamRequest ? (await examReminders(supabase, doc.member_id!)).find((r) => r.request_document_id === doc.id && !r.done) : undefined;
   return (
     <>

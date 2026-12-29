@@ -135,8 +135,38 @@ export function describeProgress(p: ExamProgressValue, options: { withStatus?: b
   return parts.length ? parts.join(" · ") : "No date or place yet";
 }
 
-/** How many of a list of exams are to do, booked and done. */
-export function examStatusCounts(exams: RequestedExamLike[]): Record<ExamStatus, number> {
+/** What a person does in one go: an exam, or all the lab tests of a request (one blood draw, one report). */
+export interface ExamItem<E> {
+  /** "Lab tests (22)", or the exam's own name. */
+  name: string;
+  exams: E[];
+  /** Done when all of them are. */
+  status: ExamStatus;
+}
+
+const isLabTest = (examType: string) => isExamType(examType) && EXAM_TYPES[examType].group === "lab";
+
+export function examItemName(exams: { exam_name: string }[]): string {
+  return exams.length === 1 ? exams[0].exam_name : `Lab tests (${exams.length})`;
+}
+
+/**
+ * The exams of ONE request as the things to do they are: its lab tests are a
+ * single one, however many are listed; every other exam is its own.
+ */
+export function examItems<E extends RequestedExamLike>(exams: E[]): ExamItem<E>[] {
+  const lab = exams.filter((e) => isLabTest(e.exam_type));
+  return exams
+    .filter((e) => !isLabTest(e.exam_type) || e === lab[0])
+    .map((e) => (e === lab[0] ? lab : [e]))
+    .map((group) => {
+      const has = (status: ExamStatus) => group.some((e) => (isExamStatus(e.status) ? e.status : "to_do") === status);
+      return { name: examItemName(group), exams: group, status: has("to_do") ? "to_do" : has("scheduled") ? "scheduled" : "done" };
+    });
+}
+
+/** How many of a list of exams (or things to do) are to do, booked and done. */
+export function examStatusCounts(exams: { status?: string }[]): Record<ExamStatus, number> {
   const counts: Record<ExamStatus, number> = { to_do: 0, scheduled: 0, done: 0 };
   for (const e of exams) counts[isExamStatus(e.status) ? e.status : "to_do"] += 1;
   return counts;
@@ -158,7 +188,7 @@ export interface ExamRequestFilters {
   specialty?: string;
   doctor?: string;
   type?: string;
-  /** Requests with at least one exam in this state. */
+  /** Requests with at least one thing to do (see examItems) in this state. */
   status?: string;
 }
 
@@ -169,7 +199,7 @@ export function filterExamRequests<R extends ExamRequestLike>(requests: R[], fil
     (!filters.specialty || (r.specialty ?? "") === (filters.specialty === "none" ? "" : filters.specialty)) &&
     (!filters.doctor || doctorKey(r.doctor_name) === (filters.doctor === "none" ? "" : filters.doctor)) &&
     (!filters.type || r.requested_exams.some((e) => e.exam_type === filters.type)) &&
-    (!filters.status || r.requested_exams.some((e) => (e.status ?? "to_do") === filters.status)),
+    (!filters.status || examItems(r.requested_exams).some((item) => item.status === filters.status)),
   );
 }
 

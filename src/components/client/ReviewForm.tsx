@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { DocumentReview, ExamResultOnFile, ExamToComplete, ReviewRequestedExam, ReviewResult } from "@/lib/documents/review";
+import { describeMissing, type DocumentReview, type ExamResultOnFile, type ExamToComplete, type ReviewRequestedExam, type ReviewResult } from "@/lib/documents/review";
+import { examItemName } from "@/lib/domain/exams";
 import { describeCheck } from "@/lib/domain/identity";
 import { buildFilingPath, DOCUMENT_TYPE_CODES, DOCUMENT_TYPES, documentTypeInfo } from "@/lib/domain/taxonomy";
 import { parseNumeric } from "@/lib/domain/biomarkers";
@@ -80,7 +81,7 @@ export function ReviewForm({ review, selectedMemberId, onSaved, onCancelled }: P
   const doctorRef = useRef(doctorName);
   useEffect(() => { doctorRef.current = doctorName; }, [doctorName]);
   const isDone = (key: string, sure: boolean) => doneChoices[key] ?? sure;
-  const onFileKey = (e: ExamResultOnFile) => `${JSON.stringify(requested[e.exam])}|${e.document_id}`;
+  const onFileKey = (e: ExamResultOnFile) => `${JSON.stringify(e.exams.map((i) => requested[i]))}|${e.document_id}`;
   const examsFound = examCheck?.key === examsKey ? examCheck : null;
   useEffect(() => {
     if (!examsKey) return;
@@ -105,7 +106,8 @@ export function ReviewForm({ review, selectedMemberId, onSaved, onCancelled }: P
     setError(null);
     const checked = targetId === memberId && examsFound?.exams ? examsFound : null;
     const ticked = checked?.exams?.filter((e) => isDone(e.id, e.sure));
-    const idsOf = (kind: ExamToComplete["kind"]) => (ticked ?? []).filter((e) => e.kind === kind).map((e) => e.id);
+    const idsOf = (kind: ExamToComplete["kind"]) => (ticked ?? []).filter((e) => e.kind === kind).flatMap((e) => e.ids);
+    const doneOnRequest = (checked?.onFile ?? []).filter((e) => isDone(onFileKey(e), e.sure)).flatMap((e) => e.exams.map((exam) => ({ exam, documentId: e.document_id })));
     const result = await callApi<{ completed?: string[]; completionFailed?: boolean }>("POST", `/api/documents/${review.id}/confirm`, {
       memberId: targetId,
       acknowledgeIdentity: acknowledge,
@@ -119,19 +121,20 @@ export function ReviewForm({ review, selectedMemberId, onSaved, onCancelled }: P
       requestedExams: requested,
       // Left out when not checked (yet): the server then checks after saving.
       ...(checked && isExamRequest ? {
-        alreadyDone: checked.onFile.filter((e) => isDone(onFileKey(e), e.sure)).map((e) => ({ exam: e.exam, documentId: e.document_id })),
-        keepExams: checked.onFile.filter((e) => e.sure && !isDone(onFileKey(e), e.sure)).map((e) => e.exam),
+        alreadyDone: doneOnRequest,
+        // Several lab tests together are never marked done without asking, so there is nothing to record.
+        keepExams: checked.onFile.filter((e) => e.sure && e.exams.length === 1 && !isDone(onFileKey(e), e.sure)).flatMap((e) => e.exams),
       } : {}),
       ...(ticked && !isExamRequest ? {
         completes: { examIds: idsOf("request"), reminderIds: idsOf("reminder") },
-        keepExamIds: (checked?.exams ?? []).filter((e) => e.kind === "request" && e.sure && !isDone(e.id, e.sure)).map((e) => e.id),
+        keepExamIds: (checked?.exams ?? []).filter((e) => e.kind === "request" && e.sure && e.ids.length === 1 && !isDone(e.id, e.sure)).flatMap((e) => e.ids),
       } : {}),
     });
     if (result.ok && result.data.completionFailed) {
       window.alert("The document is saved, but not every exam could be marked as done. Mark them under Exam Requests or Reminders.");
     }
     // One date for the whole request, unless all its exams turned out done.
-    if (result.ok && nextDue && isExamRequest && (checked?.onFile.filter((e) => isDone(onFileKey(e), e.sure)).length ?? 0) < requested.length) {
+    if (result.ok && nextDue && isExamRequest && doneOnRequest.length < requested.length) {
       const due = await callApi("PUT", `/api/documents/${review.id}/due-date`, { dueOn: nextDue });
       if (!due.ok) window.alert("The request is saved, but its due date isn't. Set it under Exam Requests.");
     }
@@ -335,7 +338,7 @@ export function ReviewForm({ review, selectedMemberId, onSaved, onCancelled }: P
           failed={`${selected?.display_name ?? ""}'s exams to do couldn't be checked now. They are checked again after you save.`}
           none={`None of ${selected?.display_name ?? ""}'s exams to do matches this result.`}
           explanation={`These were still to do for ${selected?.display_name ?? ""}. Saving marks the ticked ones as done; untick any that this isn't the result of.`}
-          rows={(examsFound?.exams ?? []).map((e) => ({ key: e.id, name: e.name, detail: e.detail, unsure: e.sure ? undefined : "Possibly this exam: tick it if it is", ticked: isDone(e.id, e.sure) }))}
+          rows={(examsFound?.exams ?? []).map((e) => ({ key: e.id, name: e.name, detail: e.detail, unsure: e.sure ? undefined : (e.missing.length > 0 ? `${describeMissing(e.missing)}. Tick it if this is its result` : "Possibly this exam: tick it if it is"), ticked: isDone(e.id, e.sure) }))}
           onChange={(key, ticked) => setDoneChoices((c) => ({ ...c, [key]: ticked }))}
         />
       )}
@@ -352,8 +355,8 @@ export function ReviewForm({ review, selectedMemberId, onSaved, onCancelled }: P
               none={`No result for these exams is in ${selected?.display_name ?? ""}'s records yet. They will be listed as to do.`}
               explanation="A result for these exams seems to be in the records already. The ticked ones are saved as done, not as to do; untick any that still has to be done."
               rows={(examsFound?.onFile ?? []).map((e) => ({
-                key: onFileKey(e), name: requested[e.exam]?.exam_name ?? "", ticked: isDone(onFileKey(e), e.sure),
-                unsure: e.sure ? undefined : e.document_date < documentDate ? "Done before this request: tick it if it doesn't have to be repeated" : "Possibly the same exam: tick it if it is",
+                key: onFileKey(e), name: examItemName(e.exams.flatMap((i) => requested[i] ?? [])), ticked: isDone(onFileKey(e), e.sure),
+                unsure: e.sure ? undefined : e.document_date < documentDate ? "Done before this request: tick it if it doesn't have to be repeated" : e.missing.length > 0 ? `${describeMissing(e.missing)}. Tick it if nothing is left to do` : "Possibly the same exam: tick it if it is",
                 detail: `${e.document_title}, ${formatDate(e.document_date)}`, href: `/api/documents/${e.document_id}/file`,
               }))}
               onChange={(key, ticked) => setDoneChoices((c) => ({ ...c, [key]: ticked }))}

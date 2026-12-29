@@ -5,7 +5,8 @@ import { completeByChosenResults } from "@/lib/documents/exam-results";
 const CompleteInput = z.object({
   memberId: z.string().uuid(),
   kind: z.enum(["request", "reminder"]),
-  id: z.string().uuid(),
+  // All the open lab tests of a prescription are confirmed together.
+  ids: z.array(z.string().uuid()).min(1).max(100),
   documentId: z.string().uuid(),
 });
 

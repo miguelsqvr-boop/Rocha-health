@@ -14,7 +14,7 @@ import { AddReminder } from "@/components/client/ReminderForms";
 import { PendingExamCheck } from "@/components/client/PendingExams";
 import { pendingCheck } from "@/lib/documents/pending-check";
 import { ExamStatusBadge } from "@/components/client/ExamProgress";
-import { describeProgress } from "@/lib/domain/exams";
+import { describeProgress, examItems } from "@/lib/domain/exams";
 
 export default async function MemberOverview({ params }: { params: Promise<{ memberId: string }> }) {
   const { subject, supabase, ownView, canWrite } = await memberPage(params);
@@ -29,9 +29,11 @@ export default async function MemberOverview({ params }: { params: Promise<{ mem
     examRequests(supabase, subject.id),
     examReminders(supabase, subject.id),
   ]);
-  // Requested exams not done yet: booked ones first (soonest first), then the oldest requests.
+  // Requested exams not done yet (a request's lab tests are one): booked ones first (soonest first), then the oldest requests.
   const openExams = requests
-    .flatMap((r) => r.requested_exams.filter((e) => e.status !== "done").map((e) => ({ ...e, request: r })))
+    .flatMap((r) => examItems(r.requested_exams).filter((item) => item.status !== "done").map((item) => ({
+      ...item.exams.find((e) => e.status === item.status)!, exam_name: item.name, request: r,
+    })))
     .sort((a, b) =>
       (a.status === "scheduled" ? 0 : 1) - (b.status === "scheduled" ? 0 : 1) ||
       (a.status === "scheduled" ? (a.event_date ?? "").localeCompare(b.event_date ?? "") : (a.request.document_date ?? "").localeCompare(b.request.document_date ?? "")));
