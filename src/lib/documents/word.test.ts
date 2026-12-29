@@ -22,6 +22,10 @@ describe("Word documents", () => {
     expect(htmlToPlainText("<table><tr><td><p>Glicose</p><p>(jejum)</p></td><td><p>92</p></td></tr></table>")).toBe("Glicose (jejum) | 92");
   });
 
+  it("keeps what is underlined: it marks the selected exam", () => {
+    expect(htmlToPlainText("<p>Ecografia: abdominal, <u>tiroideia</u>, renal</p><p>Nome: <u>&nbsp;  </u></p>")).toBe("Ecografia: abdominal, __tiroideia__, renal\nNome:");
+  });
+
   it("explains password-protected Word files instead of failing vaguely", async () => {
     const encrypted = new Uint8Array([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1, 0, 0, 0, 0]);
     expect(isProtectedWordFile(encrypted)).toBe(true);

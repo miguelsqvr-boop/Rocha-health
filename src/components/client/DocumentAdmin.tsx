@@ -1,13 +1,13 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { DocumentReview, ReviewRequestedExam } from "@/lib/documents/review";
 import type { IdentityAssessment } from "@/lib/domain/identity";
 import { describeCheck } from "@/lib/domain/identity";
 import { DOCUMENT_TYPE_CODES, DOCUMENT_TYPES } from "@/lib/domain/taxonomy";
 import { parseNumeric } from "@/lib/domain/biomarkers";
-import { buttonClass, inputClass } from "@/components/ui";
+import { buttonClass, cx, inputClass, Spinner } from "@/components/ui";
 import { callApi } from "./api";
 import { ReviewForm } from "./ReviewForm";
 import { DoctorFields, ExamListEditor, cleanExams } from "./ExamFields";
@@ -48,11 +48,27 @@ export function DetailsEditor(props: {
   });
   const [exams, setExams] = useState(props.requestedExams);
   const isExamRequest = form.documentType === "exam_request";
-  const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  // What is stored now, to say plainly whether there is anything left to save.
+  const contents = (f: typeof form, list: ReviewRequestedExam[]) => JSON.stringify([f, cleanExams(list)]);
+  const [stored, setStored] = useState(() => contents(form, props.requestedExams));
+  const [saved, setSaved] = useState(false);
+  const unsaved = contents(form, exams) !== stored;
+
+  useEffect(() => {
+    if (!unsaved) return;
+    const warn = (event: BeforeUnloadEvent) => event.preventDefault();
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [unsaved]);
 
   async function save(event: React.FormEvent) {
     event.preventDefault();
-    const result = await callApi("PATCH", `/api/documents/${props.documentId}/details`, {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    const result = await callApi<{ requestedExams?: ReviewRequestedExam[] }>("PATCH", `/api/documents/${props.documentId}/details`, {
       documentType: form.documentType,
       title: form.title || DOCUMENT_TYPES[form.documentType as keyof typeof DOCUMENT_TYPES]?.label || "Document",
       documentDate: form.documentDate || null,
@@ -61,12 +77,20 @@ export function DetailsEditor(props: {
       specialty: form.specialty || null,
       ...(isExamRequest ? { requestedExams: cleanExams(exams) } : {}),
     });
-    setMessage(result.ok ? { ok: true, text: "Saved. The document has been re-filed." } : { ok: false, text: result.data.error ?? "Could not save." });
-    if (result.ok) router.refresh();
+    setBusy(false);
+    if (!result.ok) return setError(result.data.error ?? "Could not save.");
+    // The list as it is in the database now, with the ids of added exams.
+    const list = result.data.requestedExams ?? exams;
+    setExams(list);
+    setStored(contents(form, list));
+    setSaved(true);
+    router.refresh();
   }
 
   return (
-    <form onSubmit={save} className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+    <form onSubmit={save}>
+      {/* Nothing changes under a save that is on its way. */}
+      <fieldset disabled={busy} className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
       <label className="text-sm"><span className="mb-1 block text-ink-2">Type</span>
         <select value={form.documentType} onChange={(e) => setForm({ ...form, documentType: e.target.value })} className={inputClass}>
           {DOCUMENT_TYPE_CODES.map((code) => <option key={code} value={code}>{DOCUMENT_TYPES[code].label}</option>)}
@@ -83,9 +107,15 @@ export function DetailsEditor(props: {
       </label>
       <DoctorFields doctorName={form.doctorName} specialty={form.specialty} onChange={(patch) => setForm({ ...form, ...patch })} />
       {isExamRequest && <div className="sm:col-span-2"><ExamListEditor exams={exams} onChange={setExams} /></div>}
-      <div className="sm:col-span-2 flex items-center gap-3">
-        <button className={buttonClass.secondary}>Save details</button>
-        {message && <span role="status" className={message.ok ? "text-sm text-good-ink" : "text-sm text-critical-ink"}>{message.text}</span>}
+      </fieldset>
+      {/* While something isn't saved, kept in view above the phone's tab bar. */}
+      <div className={cx("mt-3 space-y-2", (unsaved || busy) && "sticky bottom-[calc(4rem+env(safe-area-inset-bottom))] z-30 -mx-2 rounded-xl border border-border bg-surface/95 p-2 backdrop-blur lg:bottom-2")}>
+        {error && <p role="alert" className="text-sm text-critical-ink"><strong>Not saved.</strong> {error}</p>}
+        <div className="flex flex-wrap items-center gap-3">
+          <button disabled={busy} className={unsaved || busy ? buttonClass.primary : buttonClass.secondary}>{busy ? <><Spinner />Saving…</> : "Save details"}</button>
+          {!busy && !error && unsaved && <span role="status" className="text-sm text-ink">Your changes aren&apos;t saved yet.</span>}
+          {!busy && !error && !unsaved && saved && <span role="status" className="text-sm text-good-ink">✓ Saved. The document has been re-filed.</span>}
+        </div>
       </div>
     </form>
   );
