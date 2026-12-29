@@ -64,6 +64,12 @@ describe("extractDocument", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it("is told that an underlined exam is the selected one", async () => {
+    fetchMock.mockImplementation(reply([{ type: "text", text: answer }], "end_turn"));
+    await read();
+    expect(JSON.stringify(JSON.parse(String(fetchMock.mock.calls[0][1].body)).system)).toContain("an underlined exam is the selected one");
+  });
+
   it("says so when the document is too long, though the answer is cut off mid-way", async () => {
     fetchMock.mockImplementation(reply([{ type: "text", text: answer.slice(0, 300) }], "max_tokens"));
     await expect(read()).rejects.toThrow(new ExtractionError("This document is too long to process in one go."));
