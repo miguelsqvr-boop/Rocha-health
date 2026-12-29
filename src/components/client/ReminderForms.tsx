@@ -1,9 +1,10 @@
 "use client";
 
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useId, useState } from "react";
 import { addMonths } from "@/lib/domain/preventive";
-import { describeRepeat, REMINDER_GROUPS, REMINDER_TYPE_CODES, REMINDER_TYPES, type ExamReminder } from "@/lib/domain/reminders";
+import { describeDue, describeRepeat, REMINDER_GROUPS, REMINDER_TYPE_CODES, REMINDER_TYPES, type ExamReminder } from "@/lib/domain/reminders";
 import { formatDate } from "@/lib/format";
 import { buttonClass, inputClass } from "@/components/ui";
 import { callApi } from "./api";
@@ -13,10 +14,10 @@ const REPEATS = [3, 6, 12, 24, 36, 60, 120];
 const QUICK = [[1, "1 month"], [3, "3 months"], [6, "6 months"], [12, "1 year"], [24, "2 years"]] as const;
 const link = "tap rounded-lg px-2 text-accent disabled:opacity-50";
 
-/** When it is due: a date, or "in 6 months", and how often it repeats. */
+/** When it is due: a date, or "in 6 months", and how often it repeats (left out: it is asked once). */
 export function DueDateFields(props: {
   dueOn: string;
-  repeat: string;
+  repeat?: string;
   onChange: (patch: { dueOn?: string; repeat?: string }) => void;
   label?: string;
   required?: boolean;
@@ -37,13 +38,15 @@ export function DueDateFields(props: {
           ))}
         </p>
       </div>
-      <label>
-        <span className="mb-1 block text-xs text-ink-2">Repeats</span>
-        <select value={props.repeat} onChange={(e) => props.onChange({ repeat: e.target.value })} className={inputClass}>
-          <option value="">Just once</option>
-          {repeats.map((m) => <option key={m} value={m}>{describeRepeat(m)!.replace(/^e/, "E")}</option>)}
-        </select>
-      </label>
+      {props.repeat !== undefined && (
+        <label>
+          <span className="mb-1 block text-xs text-ink-2">Repeats</span>
+          <select value={props.repeat} onChange={(e) => props.onChange({ repeat: e.target.value })} className={inputClass}>
+            <option value="">Just once</option>
+            {repeats.map((m) => <option key={m} value={m}>{describeRepeat(m)!.replace(/^e/, "E")}</option>)}
+          </select>
+        </label>
+      )}
     </>
   );
 }
@@ -127,7 +130,7 @@ function ReminderForm(props: {
           </select>
         </label>
         <DueDateFields
-          required dueOn={dueOn} repeat={repeat}
+          required dueOn={dueOn} repeat={r?.request_document_id ? undefined : repeat}
           onChange={(patch) => {
             if (patch.dueOn !== undefined) setDueOn(patch.dueOn);
             if (patch.repeat !== undefined) setRepeat(patch.repeat);
@@ -175,6 +178,57 @@ export function AddReminder(props: {
   );
 }
 
+/**
+ * The one due date of a whole exam request, for all its exams together: shows
+ * it, and lets the person and the Super Admin set, change or remove it.
+ */
+export function RequestDueDate(props: { requestId: string; memberId: string; dueOn: string | null; examCount: number; canUpdate: boolean }) {
+  const router = useRouter();
+  const [open, setOpen] = useState(false);
+  const [dueOn, setDueOn] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function save(date: string | null) {
+    setBusy(true);
+    setError(null);
+    const result = await callApi("PUT", `/api/documents/${props.requestId}/due-date`, { dueOn: date });
+    setBusy(false);
+    if (!result.ok) return setError(result.data.error ?? "Could not save.");
+    setOpen(false);
+    router.refresh();
+  }
+
+  if (open) {
+    return (
+      <form onSubmit={(e) => { e.preventDefault(); save(dueOn); }} className="mt-2 basis-full space-y-3 rounded-xl border border-border bg-surface-2 p-3 text-sm">
+        <DueDateFields required label={props.examCount > 1 ? `Due date for all ${props.examCount} exams` : "Due on"} dueOn={dueOn} onChange={(patch) => setDueOn(patch.dueOn ?? "")} />
+        {error && <p role="alert" className="text-critical-ink">{error}</p>}
+        <div className="flex flex-wrap gap-2">
+          <button disabled={busy} className={buttonClass.primary}>{busy ? "Saving…" : "Save due date"}</button>
+          <button type="button" onClick={() => setOpen(false)} className={buttonClass.secondary}>Cancel</button>
+          {props.dueOn && <button type="button" disabled={busy} className="tap rounded-lg px-2 text-ink-2 hover:text-critical-ink disabled:opacity-50" onClick={() => save(null)}>Remove</button>}
+        </div>
+      </form>
+    );
+  }
+  if (!props.dueOn && !props.canUpdate) return null;
+  return (
+    <p className="mt-1 flex flex-wrap items-center gap-x-1 text-sm">
+      {props.dueOn && (
+        <Link href={`/m/${props.memberId}/reminders`} className="tap text-ink">
+          <strong className="font-medium">Due {formatDate(props.dueOn)}</strong><span className="ml-1 text-ink-2">· {describeDue({ kind: "reminder", dueOn: props.dueOn }).toLowerCase()}</span>
+        </Link>
+      )}
+      {props.canUpdate && (
+        <button type="button" className={link} onClick={() => { setDueOn(props.dueOn ?? ""); setError(null); setOpen(true); }}>
+          {props.dueOn ? "Change" : props.examCount > 1 ? `Set due date for all ${props.examCount} exams` : "Set due date"}
+        </button>
+      )}
+    </p>
+  );
+}
+
 /** Mark done, change or delete one reminder. */
 export function ReminderActions({ reminder }: { reminder: ExamReminder }) {
   const router = useRouter();
@@ -217,7 +271,13 @@ export function ReminderActions({ reminder }: { reminder: ExamReminder }) {
   return (
     <span className="ml-auto flex flex-wrap items-center gap-1 text-xs">
       {error && <span role="alert" className="text-critical-ink">{error}</span>}
-      {reminder.done ? (
+      {reminder.request_document_id ? (
+        // Done when its exams are, so they are what gets marked.
+        <>
+          <Link href={`/m/${reminder.member_id}/exam-requests`} className={link}>See exams</Link>
+          {!reminder.done && <button type="button" className={link} onClick={() => setMode("change")}>Change</button>}
+        </>
+      ) : reminder.done ? (
         <button type="button" disabled={busy} className={link} onClick={() => send("PATCH", { done: false })}>Not done after all</button>
       ) : (
         <>

@@ -17,6 +17,7 @@ import { reminderFor, type ExamReminder } from "@/lib/domain/reminders";
 import { formatDate } from "@/lib/format";
 import { Avatar, Badge, Card, EmptyState, cx } from "@/components/ui";
 import { FindResults } from "@/components/client/PendingExams";
+import { RequestDueDate } from "@/components/client/ReminderForms";
 import { ExamProgressRow, MarkAllDone, type ResultChoice } from "@/components/client/ExamProgress";
 import { documentTypeInfo } from "@/lib/domain/taxonomy";
 
@@ -53,7 +54,7 @@ export function ExamRequestsBoard(props: {
   canUpdate: (memberId: string) => boolean;
   /** Filed documents that can be results (to show and choose linked results). */
   results: ResultDocumentRow[];
-  /** Due dates already set, to show beside each exam. */
+  /** Due dates already set: one per request, or for an exam alone. */
   reminders: ExamReminder[];
 }) {
   const { requests, basePath, params, members } = props;
@@ -162,6 +163,11 @@ export function ExamRequestsBoard(props: {
                 const canUpdate = props.canUpdate(r.member_id);
                 const choices = choicesFor(r);
                 const open = r.requested_exams.filter((e) => e.status !== "done");
+                const requestDue = props.reminders.find((x) => x.request_document_id === r.id && !x.done)?.due_on ?? null;
+                const ownDue = (examName: string) => {
+                  const due = reminderFor(props.reminders, r.member_id, examName)?.due_on ?? null;
+                  return due === requestDue ? null : due;
+                };
                 return (
                   <Card key={r.id}>
                     <div className="flex flex-wrap items-start justify-between gap-2">
@@ -189,6 +195,7 @@ export function ExamRequestsBoard(props: {
                         {props.canEdit && <Link href={`/admin/documents/${r.id}`} className="tap text-accent">Edit</Link>}
                       </p>
                     </div>
+                    {open.length > 0 && <RequestDueDate requestId={r.id} memberId={r.member_id} dueOn={requestDue} examCount={open.length} canUpdate={canUpdate} />}
                     {r.requested_exams.length === 0 ? (
                       <p className="mt-3 text-sm text-ink-2">No exams were listed for this request.</p>
                     ) : (
@@ -208,9 +215,8 @@ export function ExamRequestsBoard(props: {
                               resultDocumentId={e.result_document_id}
                               result={e.result_document_id ? (resultById.get(e.result_document_id) ?? null) : null}
                               resultChoices={choices}
-                              person={{ id: r.member_id, display_name: person?.display_name ?? "" }}
-                              examType={e.exam_type}
-                              dueOn={reminderFor(props.reminders, r.member_id, e.exam_name)?.due_on ?? null}
+                              memberId={r.member_id}
+                              dueOn={ownDue(e.exam_name)}
                             />
                           ))}
                         </ul>

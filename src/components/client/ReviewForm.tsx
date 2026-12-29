@@ -48,7 +48,7 @@ export function ReviewForm({ review, selectedMemberId, onSaved, onCancelled }: P
   const [results, setResults] = useState<ReviewResult[]>(() =>
     [...(extraction?.results ?? [])].sort((a, b) => Number(b.confidence === "needs_review") - Number(a.confidence === "needs_review")),
   );
-  // Optional: when the next one is due.
+  // Optional: when the next one is due, or for an exam request, its exams.
   const [nextDue, setNextDue] = useState("");
   const [nextRepeat, setNextRepeat] = useState("");
   const [saving, setSaving] = useState(false);
@@ -129,6 +129,11 @@ export function ReviewForm({ review, selectedMemberId, onSaved, onCancelled }: P
     });
     if (result.ok && result.data.completionFailed) {
       window.alert("The document is saved, but not every exam could be marked as done. Mark them under Exam Requests or Reminders.");
+    }
+    // One date for the whole request, unless all its exams turned out done.
+    if (result.ok && nextDue && isExamRequest && (checked?.onFile.filter((e) => isDone(onFileKey(e), e.sure)).length ?? 0) < requested.length) {
+      const due = await callApi("PUT", `/api/documents/${review.id}/due-date`, { dueOn: nextDue });
+      if (!due.ok) window.alert("The request is saved, but its due date isn't. Set it under Exam Requests.");
     }
     if (result.ok && nextDue && !isExamRequest) {
       const next = reminderFromDocument(documentType, title);
@@ -354,7 +359,10 @@ export function ReviewForm({ review, selectedMemberId, onSaved, onCancelled }: P
               onChange={(key, ticked) => setDoneChoices((c) => ({ ...c, [key]: ticked }))}
             />
           )}
-          <p className="text-sm text-ink-2">Once saved, you can set a due date for each exam under Exam Requests.</p>
+          <fieldset className="rounded-xl border border-border p-3 text-sm">
+            <legend className="px-1 font-medium text-ink">When are these exams due? <span className="font-normal text-ink-2">(optional)</span></legend>
+            <DueDateFields label="One date for the whole request" dueOn={nextDue} onChange={(patch) => setNextDue(patch.dueOn ?? "")} />
+          </fieldset>
         </>
       ) : (
         <fieldset className="rounded-xl border border-border p-3 text-sm">
