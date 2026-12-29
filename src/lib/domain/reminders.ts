@@ -3,7 +3,7 @@
 // preventive care (due dates worked out from the records) and booked
 // requested exams.
 
-import { canReport, EXAM_GROUPS, EXAM_TYPES, isExamType } from "./exams";
+import { canReport, EXAM_GROUPS, EXAM_TYPES, examItemName, examItems, isExamType } from "./exams";
 import { normalizeText } from "./names";
 import { addMonths, DUE_SOON_DAYS, type PreventiveItem } from "./preventive";
 import { documentTypeInfo } from "./taxonomy";
@@ -60,6 +60,18 @@ export interface BookableExam {
   event_date: string | null;
   event_time: string | null;
   place: string | null;
+}
+
+/** The exams of these requests as appointments: lab tests of a request booked together are one. */
+export function bookableExams(requests: { requested_exams: (BookableExam & { exam_type: string; body_site: string | null })[] }[]): BookableExam[] {
+  return requests.flatMap((r) => examItems(r.requested_exams).flatMap((item) => {
+    const visits = new Map<string, typeof item.exams>();
+    for (const e of item.exams) {
+      const key = [e.status, e.event_date, e.event_time, e.place].join("|");
+      visits.set(key, [...(visits.get(key) ?? []), e]);
+    }
+    return [...visits.values()].map((exams) => ({ ...exams[0], exam_name: examItemName(exams) }));
+  }));
 }
 
 export interface DueExamsInput {
@@ -180,7 +192,8 @@ export function reminderFor<R extends Pick<ExamReminder, "member_id" | "title" |
 export function requestReminderDetails(exams: { exam_type: string }[], doctorName: string | null): { title: string; exam_type: string } {
   const types = new Set(exams.map((e) => e.exam_type));
   const type = types.size === 1 ? [...types][0] : "other";
-  const what = type === "other" ? "Exams" : reminderTypeLabel(type);
+  const lab = exams.length > 0 && exams.every((e) => isExamType(e.exam_type) && EXAM_TYPES[e.exam_type].group === "lab");
+  const what = type !== "other" ? reminderTypeLabel(type) : lab ? "Lab tests" : "Exams";
   return { title: `${what} requested${doctorName?.trim() ? ` by ${doctorName.trim()}` : ""}`, exam_type: type };
 }
 

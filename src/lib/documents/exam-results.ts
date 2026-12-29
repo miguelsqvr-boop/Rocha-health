@@ -4,7 +4,7 @@ import { allRows } from "@/lib/data/all-rows";
 import { completeRemindersOf } from "@/lib/data/reminders";
 import { env } from "@/lib/env";
 import { formatDate } from "@/lib/format";
-import { possibleResultPairs, unlikelyResultPairs } from "@/lib/domain/exams";
+import { examItems, possibleResultPairs, unlikelyResultPairs } from "@/lib/domain/exams";
 import { normalizeText } from "@/lib/domain/names";
 import { canAnswerReminder, completeReminder, describeRepeat, type ExamReminder } from "@/lib/domain/reminders";
 import { documentTypeInfo } from "@/lib/domain/taxonomy";
@@ -19,6 +19,8 @@ export interface LinkedResult {
 
 interface OpenExamRow {
   id: string;
+  /** The request it is on. */
+  source_document_id: string;
   exam_name: string;
   exam_type: string;
   body_site: string | null;
@@ -27,17 +29,34 @@ interface OpenExamRow {
   request: { document_date: string | null; doctor_name: string | null } | null;
 }
 
+/** What is matched and marked done in one go: an exam, or a request's open lab tests together. */
+interface OpenItem {
+  id: string;
+  name: string;
+  exams: OpenExamRow[];
+}
+
+function openItems(exams: OpenExamRow[]): OpenItem[] {
+  const requests = new Map<string, OpenExamRow[]>();
+  for (const e of exams) requests.set(e.source_document_id, [...(requests.get(e.source_document_id) ?? []), e]);
+  return [...requests].flatMap(([request, list]) => examItems(list).map((item) => ({
+    id: item.exams.length > 1 ? `lab:${request}` : item.exams[0].id, name: item.name, exams: item.exams,
+  })));
+}
+
+const idsOf = (item: OpenItem) => item.exams.map((e) => e.id);
+
 type OpenReminder = Pick<ExamReminder, "id" | "title" | "exam_type" | "due_on" | "repeat_months" | "last_done_on"> & { created_at: string };
 
 /** A person's requested exams that are to do or booked. */
 async function openExams(supabase: ServerSupabase, memberId: string, ids?: string[]): Promise<OpenExamRow[]> {
   let query = supabase
     .from("requested_exams")
-    .select("id, exam_name, exam_type, body_site, updated_at, request:documents(document_date, doctor_name)")
+    .select("id, source_document_id, exam_name, exam_type, body_site, updated_at, request:documents(document_date, doctor_name)")
     .eq("member_id", memberId)
     .in("status", ["to_do", "scheduled"]);
   if (ids) query = query.in("id", ids);
-  const { data, error } = await query;
+  const { data, error } = await query.order("sort_order");
   if (error) throw error;
   return (data ?? []) as unknown as OpenExamRow[];
 }
@@ -56,8 +75,11 @@ async function openReminders(supabase: ServerSupabase, memberId: string, ids?: s
 }
 
 interface Match {
+  /** An OpenItem or a reminder. */
   examId: string;
   documentId: string;
+  /** Lab tests of a request that the document doesn't report. */
+  missing: string[];
   /** Clearly its result, of the expected type and date: no need to ask. */
   sure: boolean;
 }
@@ -69,31 +91,34 @@ const pairKey = (examId: string, documentId: string) => `${examId}|${documentId}
  * is only asked when the type and date of a document fit at least one.
  * Pairs in "dismissed" were already answered "no, still to do".
  */
-async function findMatches(exams: OpenExamRow[], reminders: OpenReminder[], documents: DocumentToMatch[], dismissed: string[] = []): Promise<Match[]> {
-  const open = exams.map((e) => ({ id: e.id, exam_type: e.exam_type, requested_on: e.request?.document_date ?? null }));
+async function findMatches(items: OpenItem[], reminders: OpenReminder[], documents: DocumentToMatch[], dismissed: string[] = []): Promise<Match[]> {
+  // Lab tests of one request go by the same id: one test the document can report is enough to compare them all.
+  const open = items.flatMap((item) => item.exams.map((e) => ({ id: item.id, exam_type: e.exam_type, requested_on: e.request?.document_date ?? null })));
   const likely = [
     ...possibleResultPairs(open, documents),
     ...reminders.flatMap((r) => documents.filter((d) => canAnswerReminder(r, d)).map((d) => ({ examId: r.id, documentId: d.id }))),
   ];
   const isLikely = new Set(likely.map((p) => pairKey(p.examId, p.documentId)));
   const answered = new Set(dismissed);
-  const pairs = [...likely, ...unlikelyResultPairs(open, documents)].filter((p) => !answered.has(pairKey(p.examId, p.documentId)));
+  const pairs = [...new Map([...likely, ...unlikelyResultPairs(open, documents)].map((p) => [pairKey(p.examId, p.documentId), p])).entries()]
+    .filter(([key]) => !answered.has(key)).map(([, pair]) => pair);
   if (pairs.length === 0) return [];
   const examIds = new Set(pairs.map((p) => p.examId));
   const documentIds = new Set(pairs.map((p) => p.documentId));
   const toMatch: ExamToMatch[] = [
-    ...exams.map((e) => ({
-      id: e.id, name: e.exam_name, exam_type: e.exam_type, body_site: e.body_site,
-      requested_on: e.request?.document_date ?? null, doctor: e.request?.doctor_name ?? null,
+    ...items.map(({ id, name, exams }) => ({
+      id, name, exam_types: [...new Set(exams.map((e) => e.exam_type))], body_site: exams.length > 1 ? null : exams[0].body_site,
+      ...(exams.length > 1 ? { tests: exams.map((e) => e.exam_name) } : {}),
+      requested_on: exams[0].request?.document_date ?? null, doctor: exams[0].request?.doctor_name ?? null,
     })),
-    ...reminders.map((r) => ({ id: r.id, name: r.title, exam_type: r.exam_type, body_site: null, requested_on: null, doctor: null, due_on: r.due_on })),
+    ...reminders.map((r) => ({ id: r.id, name: r.title, exam_types: [r.exam_type], body_site: null, requested_on: null, doctor: null, due_on: r.due_on })),
   ];
   const matches = await matchExamsToResults({
     exams: toMatch.filter((e) => examIds.has(e.id)),
     documents: documents.filter((d) => documentIds.has(d.id)),
     allowed: pairs,
   });
-  return matches.map((m) => ({ examId: m.examId, documentId: m.documentId, sure: m.certain && isLikely.has(pairKey(m.examId, m.documentId)) }));
+  return matches.map((m) => ({ examId: m.examId, documentId: m.documentId, missing: m.missing, sure: m.certain && m.missing.length === 0 && isLikely.has(pairKey(m.examId, m.documentId)) }));
 }
 
 /** One exam, one result: a sure match before a possible one, then the most recent. */
@@ -130,7 +155,7 @@ async function filedResults(supabase: ServerSupabase, memberId: string, ids?: st
 
 const titleOf = (d: DocumentToMatch) => d.title ?? documentTypeInfo(d.document_type).label;
 
-const requestDetail = (e: OpenExamRow) =>
+const requestDetail = ({ exams: [e] }: OpenItem) =>
   ["Requested", e.request?.document_date && formatDate(e.request.document_date), e.request?.doctor_name && `by ${e.request.doctor_name}`].filter(Boolean).join(" ");
 const reminderDetail = (r: OpenReminder) => [`Reminder due ${formatDate(r.due_on)}`, describeRepeat(r.repeat_months)].filter(Boolean).join(", ");
 
@@ -141,16 +166,16 @@ const reminderDetail = (r: OpenReminder) => [`Reminder due ${formatDate(r.due_on
  */
 export async function examsReportedBy(supabase: ServerSupabase, memberId: string, document: DocumentToMatch): Promise<ExamToComplete[]> {
   const [exams, reminders] = await Promise.all([openExams(supabase, memberId), openReminders(supabase, memberId)]);
-  const matched = new Map((await findMatches(exams, reminders, [document])).map((m) => [m.examId, m.sure]));
-  const requested = exams.filter((e) => matched.has(e.id));
+  const matched = new Map((await findMatches(openItems(exams), reminders, [document])).map((m) => [m.examId, m]));
+  const requested = openItems(exams).filter((item) => matched.has(item.id));
   // Marking a requested exam done completes the reminder of the same name too.
-  const names = new Set(requested.map((e) => normalizeText(e.exam_name)));
+  const names = new Set(requested.flatMap((item) => item.exams.map((e) => normalizeText(e.exam_name))));
   return [
-    ...requested.map((e): ExamToComplete => ({
-      kind: "request", id: e.id, name: e.exam_name, detail: requestDetail(e), sure: matched.get(e.id)!,
+    ...requested.map((item): ExamToComplete => ({
+      kind: "request", id: item.id, ids: idsOf(item), name: item.name, detail: requestDetail(item), missing: matched.get(item.id)!.missing, sure: matched.get(item.id)!.sure,
     })),
     ...reminders.filter((r) => matched.has(r.id) && !names.has(normalizeText(r.title))).map((r): ExamToComplete => ({
-      kind: "reminder", id: r.id, name: r.title, detail: reminderDetail(r), sure: matched.get(r.id)!,
+      kind: "reminder", id: r.id, ids: [r.id], name: r.title, detail: reminderDetail(r), missing: [], sure: matched.get(r.id)!.sure,
     })),
   ];
 }
@@ -168,14 +193,16 @@ export async function resultsOnFile(
   const documents = await filedResults(supabase, memberId);
   // Not saved yet, so each exam goes by its position.
   const exams = request.exams.map((e, i): OpenExamRow => ({
-    id: String(i), exam_name: e.exam_name, exam_type: e.exam_type, body_site: e.body_site, updated_at: null,
+    id: String(i), source_document_id: "", exam_name: e.exam_name, exam_type: e.exam_type, body_site: e.body_site, updated_at: null,
     request: { document_date: request.date, doctor_name: request.doctor },
   }));
-  const best = bestMatches(await findMatches(exams, [], documents), documents);
-  return [...best.values()].map((m) => {
-    const doc = documents.find((d) => d.id === m.documentId)!;
-    return { exam: Number(m.examId), document_id: doc.id, document_title: titleOf(doc), document_date: doc.document_date, sure: m.sure };
-  }).sort((a, b) => a.exam - b.exam);
+  const items = openItems(exams);
+  const best = bestMatches(await findMatches(items, [], documents), documents);
+  return items.flatMap((item) => {
+    const m = best.get(item.id);
+    const doc = documents.find((d) => d.id === m?.documentId);
+    return m && doc ? [{ exams: idsOf(item).map(Number), missing: m.missing, document_id: doc.id, document_title: titleOf(doc), document_date: doc.document_date, sure: m.sure }] : [];
+  });
 }
 
 /**
@@ -194,9 +221,12 @@ export async function completeByResult(
     const exams = input.examIds.length ? await openExams(supabase, input.memberId, input.examIds) : [];
     if (exams.length > 0) {
       const ids = exams.map((e) => e.id);
-      const { error } = await supabase.rpc("link_exam_results", { p_exam_ids: ids, p_document_id: input.documentId, p_automatic: input.automatic });
-      if (error) throw error;
-      completed.push(...exams.map((e) => e.exam_name));
+      // The database takes up to 100 at a time.
+      for (let i = 0; i < ids.length; i += 100) {
+        const { error } = await supabase.rpc("link_exam_results", { p_exam_ids: ids.slice(i, i + 100), p_document_id: input.documentId, p_automatic: input.automatic });
+        if (error) throw error;
+      }
+      completed.push(...openItems(exams).map((item) => item.name));
       await completeRemindersOf(supabase, ids, { date: input.documentDate });
     }
   } catch (error) {
@@ -228,7 +258,7 @@ export async function completeByResult(
 export async function completeByChosenResults(
   supabase: ServerSupabase,
   memberId: string,
-  choices: { kind: ExamToComplete["kind"]; id: string; documentId: string }[],
+  choices: { kind: ExamToComplete["kind"]; ids: string[]; documentId: string }[],
 ): Promise<{ completed: string[]; failed: boolean }> {
   if (choices.length === 0) return { completed: [], failed: false };
   const { data, error } = await supabase
@@ -240,7 +270,7 @@ export async function completeByChosenResults(
   let failed = choices.some((c) => !dates.get(c.documentId));
   for (const [documentId, documentDate] of dates) {
     if (!documentDate) continue;
-    const ids = (kind: ExamToComplete["kind"]) => choices.filter((c) => c.kind === kind && c.documentId === documentId).map((c) => c.id);
+    const ids = (kind: ExamToComplete["kind"]) => choices.filter((c) => c.kind === kind && c.documentId === documentId).flatMap((c) => c.ids);
     const done = await completeByResult(supabase, { memberId, documentId, documentDate, examIds: ids("request"), reminderIds: ids("reminder"), automatic: false });
     completed.push(...done.completed);
     failed ||= done.failed;
@@ -275,7 +305,8 @@ export interface PendingExamsCheck {
 
 /**
  * Finds the results of a person's exams to do among their filed documents.
- * Clear ones are marked done; the others are returned to be confirmed. Scope
+ * Clear ones are marked done; the others, and always a prescription of
+ * several lab tests, are returned to be confirmed. Scope
  * it to the exams of one request, or to newly filed documents. When looking
  * again at what was already in the records, an exam whose progress someone
  * has set (perhaps back to "to do") and reminders are never changed without
@@ -294,21 +325,22 @@ export async function checkPendingExams(
   if (exams.length === 0 && reminders.length === 0) return result;
   const docs = await filedResults(supabase, scope.memberId, scope.documentIds);
   if (docs.length === 0) return result;
-  const best = bestMatches(await findMatches(exams, reminders, docs, scope.dismissed), docs);
+  const items = openItems(exams);
+  const best = bestMatches(await findMatches(items, reminders, docs, scope.dismissed), docs);
 
   // Marking a requested exam done completes the reminder of the same name too.
-  const names = new Set(exams.filter((e) => best.has(e.id)).map((e) => normalizeText(e.exam_name)));
+  const names = new Set(items.filter((item) => best.has(item.id)).flatMap((item) => item.exams.map((e) => normalizeText(e.exam_name))));
   const matchedReminders = reminders.filter((r) => best.has(r.id) && !names.has(normalizeText(r.title)));
   const isNew = Boolean(scope.documentIds);
   const automatic = new Set([
-    ...exams.filter((e) => best.get(e.id)?.sure && (isNew || !e.updated_at)),
+    ...items.filter((item) => best.get(item.id)?.sure && item.exams.length === 1 && (isNew || !item.exams[0].updated_at)),
     ...matchedReminders.filter((r) => best.get(r.id)!.sure && isNew),
   ].map((e) => e.id));
 
   for (const doc of docs) {
     const matched = (id: string) => best.get(id)?.documentId === doc.id;
     const about = { document_id: doc.id, document_title: titleOf(doc), document_date: doc.document_date };
-    const examIds = exams.filter((e) => matched(e.id) && automatic.has(e.id)).map((e) => e.id);
+    const examIds = items.filter((item) => matched(item.id) && automatic.has(item.id)).flatMap(idsOf);
     const reminderIds = matchedReminders.filter((r) => matched(r.id) && automatic.has(r.id)).map((r) => r.id);
     if (examIds.length + reminderIds.length > 0) {
       const { completed, failed } = await completeByResult(supabase, {
@@ -318,8 +350,8 @@ export async function checkPendingExams(
       result.failed ||= failed;
     }
     result.suggestions.push(
-      ...exams.filter((e) => matched(e.id) && !automatic.has(e.id)).map((e): PossiblyDone => ({ kind: "request", id: e.id, name: e.exam_name, detail: requestDetail(e), ...about })),
-      ...matchedReminders.filter((r) => matched(r.id) && !automatic.has(r.id)).map((r): PossiblyDone => ({ kind: "reminder", id: r.id, name: r.title, detail: reminderDetail(r), ...about })),
+      ...items.filter((item) => matched(item.id) && !automatic.has(item.id)).map((item): PossiblyDone => ({ kind: "request", id: item.id, ids: idsOf(item), name: item.name, detail: requestDetail(item), missing: best.get(item.id)!.missing, ...about })),
+      ...matchedReminders.filter((r) => matched(r.id) && !automatic.has(r.id)).map((r): PossiblyDone => ({ kind: "reminder", id: r.id, ids: [r.id], name: r.title, detail: reminderDetail(r), missing: [], ...about })),
     );
   }
   return result;

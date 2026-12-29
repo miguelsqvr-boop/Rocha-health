@@ -36,7 +36,7 @@ const ConfirmInput = z.object({
   requestedExams: z.array(RequestedExamInput).max(100).optional(),
   // The exams still to do that the uploader saw this result reports, and left
   // ticked. Left out when that wasn't checked before saving.
-  completes: z.object({ examIds: z.array(z.string().uuid()).max(100), reminderIds: z.array(z.string().uuid()).max(100) }).optional(),
+  completes: z.object({ examIds: z.array(z.string().uuid()).max(500), reminderIds: z.array(z.string().uuid()).max(100) }).optional(),
   // The ones that seemed clear but were unticked: they stay to do.
   keepExamIds: z.array(z.string().uuid()).max(100).optional(),
   // For an exam request: the exams (by position) whose result the uploader saw
@@ -93,7 +93,7 @@ export const POST = route({ mutates: true }, async ({ supabase, viewer }, reques
     // Saved in the order they were sent, counting from 1.
     const choices = input.alreadyDone.flatMap(({ exam, documentId }) => {
       const saved = exams.find((e) => e.sort_order === exam + 1);
-      return saved ? [{ kind: "request" as const, id: saved.id, documentId }] : [];
+      return saved ? [{ kind: "request" as const, ids: [saved.id], documentId }] : [];
     });
     const { completed, failed } = await completeByChosenResults(supabase, input.memberId, choices);
     await keepToDo(supabase, input.memberId, exams.filter((e) => keep.includes(e.sort_order - 1)).map((e) => e.id));

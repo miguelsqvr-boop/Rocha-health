@@ -4,7 +4,7 @@ import { buildBiomarkerIndex, computeFlag, effectiveRange, parseNumeric, resultC
 import {
   fitnessStatus, labDomainStatus, needsAttention, resultKey, seriesReference, sleepStatus, trendGroups, type LabResultLike, type ResultPoint,
 } from "./health-summary";
-import {
+import { examItems,
   canReport, describeProgress, doctorKey, examStatusCounts, filterExamRequests, groupExamRequests, possibleResultPairs, unlikelyResultPairs, type ExamRequestLike,
 } from "./exams";
 import { addMonths, ageOn, preventiveItems, type PreventiveRule } from "./preventive";
@@ -376,5 +376,19 @@ describe("document dates", () => {
   it("rejects dates after tomorrow", () => {
     expect(isFutureDate("2026-10-28", now)).toBe(true);
     expect(isFutureDate("2027-01-01", now)).toBe(true);
+  });
+});
+
+describe("the exams of a request as things to do", () => {
+  const e = (exam_name: string, exam_type: string, status = "to_do") => ({ exam_name, exam_type, body_site: null, status });
+  it("takes all its lab tests as one, and every other exam alone", () => {
+    const items = examItems([e("Ecografia", "ultrasound", "done"), e("TSH", "blood_test"), e("Raio-X", "xray"), e("Urina II", "urine_test")]);
+    expect(items.map((i) => [i.name, i.exams.length, i.status])).toEqual([["Ecografia", 1, "done"], ["Lab tests (2)", 2, "to_do"], ["Raio-X", 1, "to_do"]]);
+    expect(examItems([e("TSH", "blood_test")])[0].name).toBe("TSH");
+    expect(examItems([])).toEqual([]);
+  });
+  it("is done only when every test is", () => {
+    const status = (...list: string[]) => examItems(list.map((s) => e("x", "blood_test", s)))[0].status;
+    expect([status("done", "done"), status("done", "to_do"), status("done", "scheduled"), status("scheduled", "to_do")]).toEqual(["done", "to_do", "scheduled", "to_do"]);
   });
 });

@@ -2,6 +2,7 @@ import Link from "next/link";
 import type { ExamRequestRow, ResultDocumentRow } from "@/lib/data/types";
 import {
   doctorKey,
+  examItems,
   examStatusCounts,
   examTypeLabel,
   EXAM_STATUS_CODES,
@@ -41,6 +42,7 @@ const chip = (active: boolean) =>
  * from the URL (?by=, ?specialty=, ?doctor=, ?type=, ?status=, ?member=), so
  * a view can be bookmarked. The rows were read through RLS by the page. Each
  * exam shows whether it was done, when and where, and can be updated in place.
+ * The lab tests of a request are one thing to do (examItems), not one each.
  */
 export function ExamRequestsBoard(props: {
   requests: ExamRequestRow[];
@@ -90,8 +92,10 @@ export function ExamRequestsBoard(props: {
     const from = r.document_date ? new Date(Date.parse(`${r.document_date}T00:00:00Z`) - 365 * 86_400_000).toISOString().slice(0, 10) : "";
     return props.results.filter((d) => d.member_id === r.member_id && (!from || (d.document_date ?? "") >= from)).map(choice);
   };
-  const examCount = shown.reduce((n, r) => n + r.requested_exams.length, 0);
-  const progress = examStatusCounts(shown.flatMap((r) => r.requested_exams));
+  const itemsOf = (list: ExamRequestRow[]) => list.flatMap((r) => examItems(r.requested_exams));
+  const examCount = itemsOf(shown).length;
+  const progress = examStatusCounts(itemsOf(shown));
+  const allProgress = examStatusCounts(itemsOf(requests));
   // Places already used, so "where" is usually one tap.
   const places = [...new Set([
     ...requests.flatMap((r) => r.requested_exams.map((e) => e.place)),
@@ -118,7 +122,7 @@ export function ExamRequestsBoard(props: {
         <FilterRow label="Progress">
           {EXAM_STATUS_CODES.map((s) => (
             <Link key={s} href={toggle("status", s)} className={chip(filters.status === s)}>
-              {EXAM_STATUSES[s]} <span className="ml-1 text-muted">{examStatusCounts(requests.flatMap((r) => r.requested_exams))[s]}</span>
+              {EXAM_STATUSES[s]} <span className="ml-1 text-muted">{allProgress[s]}</span>
             </Link>
           ))}
         </FilterRow>
@@ -158,16 +162,17 @@ export function ExamRequestsBoard(props: {
             <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
               {section.requests.map((r) => {
                 const person = names.get(r.member_id);
-                const counts = examStatusCounts(r.requested_exams);
-                const total = r.requested_exams.length;
+                const items = examItems(r.requested_exams);
+                const counts = examStatusCounts(items);
+                const total = items.length;
                 const canUpdate = props.canUpdate(r.member_id);
                 const choices = choicesFor(r);
-                const open = r.requested_exams.filter((e) => e.status !== "done");
+                const open = items.filter((item) => item.status !== "done");
                 const requestDue = props.reminders.find((x) => x.request_document_id === r.id && !x.done)?.due_on ?? null;
-                const ownDue = (examName: string) => {
-                  const due = reminderFor(props.reminders, r.member_id, examName)?.due_on ?? null;
-                  return due === requestDue ? null : due;
-                };
+                // The soonest date set for an exam alone, if it isn't the request's.
+                const ownDue = (names: string[]) => names
+                  .flatMap((name) => reminderFor(props.reminders, r.member_id, name)?.due_on ?? [])
+                  .filter((due) => due !== requestDue).sort()[0] ?? null;
                 return (
                   <Card key={r.id}>
                     <div className="flex flex-wrap items-start justify-between gap-2">
@@ -181,7 +186,7 @@ export function ExamRequestsBoard(props: {
                           {r.doctor_name ?? "Doctor not stated"} · {specialtyLabel(r.specialty)}
                           {r.provider && ` · ${r.provider}`}
                         </p>
-                        {total > 0 && (
+                        {(total > 1 || (total > 0 && counts.done === total)) && (
                           <p className="mt-1">
                             {counts.done === total
                               ? <Badge tone="good"><span aria-hidden>✓</span>All done</Badge>
@@ -201,29 +206,30 @@ export function ExamRequestsBoard(props: {
                     ) : (
                       <>
                         <ul className="mt-3 divide-y divide-border text-sm">
-                          {r.requested_exams.map((e) => (
+                          {items.map((item) => (
                             <ExamProgressRow
-                              key={e.id}
-                              examId={e.id}
-                              name={e.exam_name}
-                              typeLabel={examTypeLabel(e.exam_type)}
-                              bodySite={e.body_site}
-                              value={{ status: e.status, event_date: e.event_date, event_time: e.event_time, place: e.place, notes: e.notes }}
+                              key={item.exams[0].id}
+                              name={item.name}
+                              exams={item.exams.map((e) => ({
+                                id: e.id, name: e.exam_name, bodySite: e.body_site, resultDocumentId: e.result_document_id,
+                                value: { status: e.status, event_date: e.event_date, event_time: e.event_time, place: e.place, notes: e.notes },
+                              }))}
+                              status={item.status}
+                              typeLabels={[...new Set(item.exams.map((e) => examTypeLabel(e.exam_type)))]}
                               places={places}
                               canUpdate={canUpdate}
-                              dimmed={Boolean((filters.type && e.exam_type !== filters.type) || (filters.status && e.status !== filters.status))}
-                              resultDocumentId={e.result_document_id}
-                              result={e.result_document_id ? (resultById.get(e.result_document_id) ?? null) : null}
+                              dimmed={Boolean((filters.type && item.exams.every((e) => e.exam_type !== filters.type)) || (filters.status && item.status !== filters.status))}
+                              results={[...new Set(item.exams.flatMap((e) => e.result_document_id ?? []))].map((id) => ({ id, choice: resultById.get(id) ?? null }))}
                               resultChoices={choices}
                               memberId={r.member_id}
-                              dueOn={ownDue(e.exam_name)}
+                              dueOn={ownDue(item.exams.filter((e) => e.status !== "done").map((e) => e.exam_name))}
                             />
                           ))}
                         </ul>
                         {canUpdate && open.length > 0 && (
                           <div className="mt-1 flex flex-wrap items-center gap-2">
                             <FindResults requestId={r.id} memberId={r.member_id} />
-                            <MarkAllDone examIds={open.map((e) => e.id)} places={places} />
+                            <MarkAllDone count={open.length} examIds={open.flatMap((item) => item.exams.filter((e) => e.status !== "done").map((e) => e.id))} places={places} />
                           </div>
                         )}
                       </>

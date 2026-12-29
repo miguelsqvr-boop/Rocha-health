@@ -3,7 +3,7 @@ import {
   examReminders, examRequests, listPreventiveRules, memberDocuments, memberPreventiveCompletions, memberResults,
 } from "@/lib/data/queries";
 import { preventiveItems } from "@/lib/domain/preventive";
-import { dueExams, dueNow, reminderSuggestions } from "@/lib/domain/reminders";
+import { bookableExams, dueExams, dueNow, reminderSuggestions } from "@/lib/domain/reminders";
 import { formatDate } from "@/lib/format";
 import { Card, EmptyState } from "@/components/ui";
 import { AddReminder, ReminderActions } from "@/components/client/ReminderForms";
@@ -21,7 +21,7 @@ export default async function RemindersPage({ params }: { params: Promise<{ memb
   const requestedExams = requests.flatMap((r) => r.requested_exams);
   const items = dueExams({
     reminders,
-    requestedExams,
+    requestedExams: bookableExams(requests),
     preventive: preventiveItems({
       member: subject, rules, documents, completions,
       results: results.map((r) => ({ biomarker_code: r.biomarker?.code ?? null, result_date: r.result_date })),
