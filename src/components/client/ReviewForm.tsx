@@ -1,7 +1,7 @@
 "use client";
 
-import { useMemo, useState } from "react";
-import type { DocumentReview, ReviewRequestedExam, ReviewResult } from "@/lib/documents/review";
+import { useEffect, useMemo, useState } from "react";
+import type { DocumentReview, ExamToComplete, ReviewRequestedExam, ReviewResult } from "@/lib/documents/review";
 import { describeCheck } from "@/lib/domain/identity";
 import { buildFilingPath, DOCUMENT_TYPE_CODES, DOCUMENT_TYPES, documentTypeInfo } from "@/lib/domain/taxonomy";
 import { parseNumeric } from "@/lib/domain/biomarkers";
@@ -19,7 +19,7 @@ interface Props {
   review: DocumentReview;
   /** Member chosen in "Who is this for?" (null = let AI identify). */
   selectedMemberId: string | null;
-  onSaved: (summary: { memberName: string; title: string; outOfRange: number }) => void;
+  onSaved: (summary: { memberName: string; title: string; outOfRange: number; completed: string[] }) => void;
   onCancelled?: () => void;
 }
 
@@ -68,6 +68,22 @@ export function ReviewForm({ review, selectedMemberId, onSaved, onCancelled }: P
       ? "The document's date can't be in the future."
       : null;
 
+  // Which exams to do this result reports, for the details as they stand.
+  const examsKey = memberId && !isExamRequest && !dateProblem ? [review.id, memberId, documentType, documentDate].join("|") : null;
+  const [examCheck, setExamCheck] = useState<{ key: string; exams: ExamToComplete[] | null } | null>(null);
+  const [notDone, setNotDone] = useState<string[]>([]);
+  const examsFound = examCheck?.key === examsKey ? examCheck : null;
+  useEffect(() => {
+    if (!examsKey) return;
+    let current = true;
+    // Waits for a date being typed.
+    const timer = setTimeout(async () => {
+      const result = await callApi<{ exams?: ExamToComplete[] }>("POST", `/api/documents/${review.id}/exams`, { memberId, documentType, documentDate });
+      if (current) setExamCheck({ key: examsKey, exams: result.ok ? (result.data.exams ?? []) : null });
+    }, 500);
+    return () => { current = false; clearTimeout(timer); };
+  }, [examsKey, review.id, memberId, documentType, documentDate]);
+
   async function save(targetId: string, acknowledge: boolean) {
     if (dateProblem) return setError(dateProblem);
     const empty = results.filter((r) => r.value_numeric === null && !(r.value_text ?? "").trim());
@@ -76,7 +92,9 @@ export function ReviewForm({ review, selectedMemberId, onSaved, onCancelled }: P
     }
     setSaving(true);
     setError(null);
-    const result = await callApi("POST", `/api/documents/${review.id}/confirm`, {
+    const ticked = targetId === memberId ? examsFound?.exams?.filter((e) => !notDone.includes(e.id)) : undefined;
+    const idsOf = (kind: ExamToComplete["kind"]) => (ticked ?? []).filter((e) => e.kind === kind).map((e) => e.id);
+    const result = await callApi<{ completed?: string[]; completionFailed?: boolean }>("POST", `/api/documents/${review.id}/confirm`, {
       memberId: targetId,
       acknowledgeIdentity: acknowledge,
       documentType,
@@ -87,7 +105,12 @@ export function ReviewForm({ review, selectedMemberId, onSaved, onCancelled }: P
       doctorName: doctorName.trim() || null,
       specialty: specialty || null,
       requestedExams: isExamRequest ? cleanExams(exams) : [],
+      // Left out when not checked (yet): the server then checks after saving.
+      ...(ticked ? { completes: { examIds: idsOf("request"), reminderIds: idsOf("reminder") } } : {}),
     });
+    if (result.ok && result.data.completionFailed) {
+      window.alert("The document is saved, but not every exam it reports could be marked as done. Mark them under Exam Requests or Reminders.");
+    }
     if (result.ok && nextDue && !isExamRequest) {
       const next = reminderFromDocument(documentType, title);
       const reminder = await callApi("POST", `/api/members/${targetId}/reminders`, {
@@ -99,7 +122,7 @@ export function ReviewForm({ review, selectedMemberId, onSaved, onCancelled }: P
       // The button stays busy ("Saved") until the next screen replaces it.
       setSaved(true);
       const outOfRange = results.filter((r) => r.flag && r.flag !== "normal").length;
-      return onSaved({ memberName: nameOf(targetId)?.display_name ?? "", title, outOfRange });
+      return onSaved({ memberName: nameOf(targetId)?.display_name ?? "", title, outOfRange, completed: result.data.completed ?? [] });
     }
     setSaving(false);
     if (result.status === 409 && result.data.detail?.code === "identity_confirmation_required") {
@@ -280,6 +303,8 @@ export function ReviewForm({ review, selectedMemberId, onSaved, onCancelled }: P
       </p>
       {extraction?.summary && <p className="text-sm text-ink-2">{extraction.summary}</p>}
 
+      {examsKey && <ExamsToComplete check={examsFound} person={selected?.display_name ?? ""} notDone={notDone} onChange={setNotDone} />}
+
       {isExamRequest ? (
         <>
           <ExamListEditor exams={exams} onChange={setExams} />
@@ -366,5 +391,39 @@ export function ReviewForm({ review, selectedMemberId, onSaved, onCancelled }: P
         </div>
       </div>
     </div>
+  );
+}
+
+/** The exams still to do that this result reports, ticked: saving marks them done. */
+function ExamsToComplete({ check, person, notDone, onChange }: {
+  /** Null while checking. exams null: it couldn't be checked. */
+  check: { exams: ExamToComplete[] | null } | null;
+  person: string;
+  notDone: string[];
+  onChange: (ids: string[]) => void;
+}) {
+  if (!check) {
+    return <p role="status" className="flex items-center gap-2 text-sm text-ink-2"><span className="text-accent"><Spinner /></span>Checking {person}'s exams to do…</p>;
+  }
+  if (!check.exams) return <p role="status" className="text-sm text-ink-2">{person}'s exams to do couldn't be checked now. They are checked again after you save.</p>;
+  if (check.exams.length === 0) return <p role="status" className="text-sm text-ink-2">None of {person}'s exams to do matches this result.</p>;
+  return (
+    <fieldset className="rounded-xl border border-good/40 bg-good/10 p-3 text-sm">
+      <legend className="px-1 font-medium text-ink">Exams this result completes</legend>
+      <p className="text-ink-2">These were still to do for {person}. Saving marks them as done; untick any that this isn't the result of.</p>
+      <ul className="mt-2 space-y-1">
+        {check.exams.map((e) => (
+          <li key={e.id}>
+            <label className="tap flex items-start gap-2">
+              <input
+                type="checkbox" className="mt-0.5" checked={!notDone.includes(e.id)}
+                onChange={(event) => onChange(event.target.checked ? notDone.filter((id) => id !== e.id) : [...notDone, e.id])}
+              />
+              <span className="min-w-0 break-words text-ink">{e.name} <span className="text-ink-2">· {e.detail}</span></span>
+            </label>
+          </li>
+        ))}
+      </ul>
+    </fieldset>
   );
 }

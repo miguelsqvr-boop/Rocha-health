@@ -77,6 +77,15 @@ export interface DuplicateNotice {
   href: string | null;
 }
 
+/** An exam still to do that a result being reviewed seems to report: saving the result marks it done. */
+export interface ExamToComplete {
+  kind: "request" | "reminder";
+  id: string;
+  name: string;
+  /** "Requested 3 Nov 2026 by Dr. Costa", "Reminder due 3 Jan 2027, every 6 months". */
+  detail: string;
+}
+
 /** What processing returns when the upload was the same report as an earlier one and was removed. */
 export interface DiscardedDuplicate {
   discarded: true;

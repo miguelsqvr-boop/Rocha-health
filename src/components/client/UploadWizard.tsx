@@ -296,9 +296,9 @@ export function UploadWizard({ members, allowAuto, lockedMemberId, manualReviewP
                   <ReviewForm
                     review={item.review}
                     selectedMemberId={target === "auto" ? null : target}
-                    onSaved={({ memberName, title, outOfRange }) => {
+                    onSaved={({ memberName, title, outOfRange, completed }) => {
                       const flagged = outOfRange === 0 ? "" : ` · ⚠ ${outOfRange} result${outOfRange === 1 ? "" : "s"} outside the reference range`;
-                      update(item.key, { key: item.key, file: item.file, state: "saved", documentId: item.documentId, summary: `${memberName} — ${title}${flagged}` });
+                      update(item.key, { key: item.key, file: item.file, state: "saved", documentId: item.documentId, summary: `${memberName} — ${title}${flagged}${completed.length > 0 ? ` · Marked as done: ${completed.join(", ")}` : ""}` });
                       // Straight on to the next one that is ready.
                       const next = items.find((i) => i.state === "review" && i.key !== item.key)?.key ?? null;
                       setOpenKey(next);
