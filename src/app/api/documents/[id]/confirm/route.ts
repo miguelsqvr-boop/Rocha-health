@@ -4,7 +4,7 @@ import { ApiError, json, readJson, route, throwIfDbError } from "@/lib/api";
 import { categoryLabels } from "@/lib/data/queries";
 import { buildFilingPath, categoryForType, DOCUMENT_TYPE_CODES } from "@/lib/domain/taxonomy";
 import { DoctorInput, MAX_REFERENCE_TEXT, MAX_UNIT, MAX_VALUE_TEXT, RequestedExamInput } from "@/lib/documents/inputs";
-import { linkExamResults } from "@/lib/documents/exam-results";
+import { completeByResult, linkExamResults } from "@/lib/documents/exam-results";
 import { refreshIdentity } from "@/lib/documents/pipeline";
 import { isFutureDate } from "@/lib/validation";
 
@@ -34,6 +34,9 @@ const ConfirmInput = z.object({
   results: z.array(ResultInput).max(500),
   ...DoctorInput,
   requestedExams: z.array(RequestedExamInput).max(100).optional(),
+  // The exams still to do that the uploader saw this result reports, and left
+  // ticked. Left out when that wasn't checked before saving.
+  completes: z.object({ examIds: z.array(z.string().uuid()).max(100), reminderIds: z.array(z.string().uuid()).max(100) }).optional(),
 });
 
 export const maxDuration = 60;
@@ -41,10 +44,11 @@ export const maxDuration = 60;
 /**
  * Step 7–8: the uploader confirms who the document belongs to. The database
  * re-checks permission and refuses (409) to file under a member whose identity
- * check did not match unless acknowledgeIdentity is true. Once filed, a
- * result is linked to the person's open exam requests it reports, and a new
- * request to results already on file. That takes Claude a few seconds, so it
- * runs after the answer: filing doesn't wait for it.
+ * check did not match unless acknowledgeIdentity is true. Once filed, the
+ * exams to do that the uploader agreed it reports are marked done. When they
+ * weren't checked on the review screen, and for a new exam request (whose
+ * results may already be on file), Claude looks after the answer: filing
+ * doesn't wait for it.
  */
 export const POST = route({ mutates: true }, async ({ supabase, viewer }, request: Request, { params }: { params: Promise<{ id: string }> }) => {
   const { id } = await params;
@@ -70,6 +74,12 @@ export const POST = route({ mutates: true }, async ({ supabase, viewer }, reques
     p_requested_exams: input.documentType === "exam_request" ? (input.requestedExams ?? []) : [],
   });
   throwIfDbError(error);
+  if (input.completes && input.documentType !== "exam_request") {
+    const { completed, failed } = await completeByResult(supabase, {
+      memberId: input.memberId, documentId: id, documentDate: input.documentDate, ...input.completes, automatic: false,
+    });
+    return json({ filed: data, completed, completionFailed: failed });
+  }
   after(async () => {
     await linkExamResults(
       supabase,
@@ -78,7 +88,7 @@ export const POST = route({ mutates: true }, async ({ supabase, viewer }, reques
         : { memberId: input.memberId, documentIds: [id] },
     );
   });
-  return json(data);
+  return json({ filed: data, completed: [], completionFailed: false });
 });
 
 async function requestExamIds(supabase: Parameters<typeof linkExamResults>[0], documentId: string): Promise<string[]> {

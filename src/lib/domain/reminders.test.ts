@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { completeReminder, daysUntil, describeDue, describeRepeat, dueExams, dueNow, dueStatus, REMINDER_TYPE_CODES, reminderFor, reminderFromDocument, reminderSuggestions, type ExamReminder } from "./reminders";
+import { canAnswerReminder, completeReminder, daysUntil, describeDue, describeRepeat, dueExams, dueNow, dueStatus, REMINDER_TYPE_CODES, reminderFor, reminderFromDocument, reminderSuggestions, type ExamReminder } from "./reminders";
 import type { PreventiveItem, PreventiveRule } from "./preventive";
 
 const today = new Date("2026-12-22T15:30:00Z");
@@ -29,6 +29,34 @@ describe("what a reminder is for", () => {
     expect(reminderFor(list, "m", "ECOGRAFIA RENAL")?.id).toBe("a");
     expect(reminderFor(list, "someone else", "Ecografia renal")).toBeUndefined();
     expect(reminderFor(list, "m", "RM joelho")).toBeUndefined();
+  });
+});
+
+describe("results that answer a reminder", () => {
+  const set = { due_on: "2027-01-10", repeat_months: null, last_done_on: null, created_at: "2026-09-01T10:00:00Z", exam_type: "mri" };
+  const mri = (date: string | null) => ({ document_type: "mri", document_date: date });
+
+  it("takes one done when due, up to two months early, or late", () => {
+    for (const date of ["2026-11-11", "2027-01-10", "2027-06-01"]) expect(canAnswerReminder(set, mri(date))).toBe(true);
+    for (const date of ["2026-11-10", "2025-01-10", null]) expect(canAnswerReminder(set, mri(date))).toBe(false);
+  });
+  it("needs a document that reports that kind of exam; appointments have none", () => {
+    expect(canAnswerReminder(set, { document_type: "ultrasound", document_date: "2027-01-10" })).toBe(false);
+    expect(canAnswerReminder({ ...set, exam_type: "doctor_appointment" }, { document_type: "other", document_date: "2027-01-10" })).toBe(false);
+  });
+  it("leaves the next one, set while filing this result, alone", () => {
+    const next = { ...set, exam_type: "blood_test", due_on: "2027-01-22", created_at: "2026-12-22T15:30:00Z" };
+    expect(canAnswerReminder(next, { document_type: "blood_test", document_date: "2026-12-20" })).toBe(false);
+    expect(canAnswerReminder(next, { document_type: "blood_test", document_date: "2027-01-20" })).toBe(true);
+    // Already overdue when it was set: an earlier result can still be the one.
+    expect(canAnswerReminder({ ...next, due_on: "2026-12-01" }, { document_type: "blood_test", document_date: "2026-12-20" })).toBe(true);
+  });
+  it("doesn't count one result twice for a repeating reminder", () => {
+    const monthly = { ...set, exam_type: "blood_test", repeat_months: 1, last_done_on: "2026-12-10" };
+    const blood = (document_date: string) => ({ document_type: "blood_test", document_date });
+    expect(canAnswerReminder(monthly, blood("2026-12-10"))).toBe(false);
+    expect(canAnswerReminder(monthly, blood("2026-12-15"))).toBe(false);
+    expect(canAnswerReminder(monthly, blood("2027-01-05"))).toBe(true);
   });
 });
 

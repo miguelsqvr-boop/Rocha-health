@@ -22,6 +22,8 @@ export interface ExamToMatch {
   body_site: string | null;
   requested_on: string | null;
   doctor: string | null;
+  /** Set for a reminder the family made ("blood test every 6 months") instead of a doctor's request. */
+  due_on?: string;
 }
 
 export interface DocumentToMatch {
@@ -38,6 +40,8 @@ export interface DocumentToMatch {
 const SYSTEM = `You match exams a doctor requested with the documents that report their results, in one person's private health record.
 
 For each requested exam, decide which of the listed documents, if any, is its result: the report of that same exam (same kind of test and, for imaging, the same body area). A lab report is the result of each requested analysis it contains: "Hemograma" or "Hemograma completo" is reported by blood count values (haemoglobin, leukocytes, platelets), "Perfil lipídico" by cholesterol and triglycerides, and so on. Names may be in Portuguese or English.
+
+Some entries are reminders the family wrote themselves, marked "reminder, due …". Their names can be loose: "Blood test" or "Análises de rotina" is reported by any general blood test, "Annual ECG" by an ECG. One that names a specific test, body area or condition needs a document that reports exactly that.
 
 Be conservative: only return a pair when the document clearly reports that exam. Leave an exam out when unsure. Only use the pairs offered.`;
 
@@ -57,7 +61,7 @@ export async function matchExamsToResults(input: {
 
   const lines = [
     "Requested exams:",
-    ...input.exams.map((e) => `${examLabel.get(e.id)}: ${e.name}${e.body_site ? ` (${e.body_site})` : ""} — ${examTypeLabel(e.exam_type)}; requested ${formatDate(e.requested_on)}${e.doctor ? ` by ${e.doctor}` : ""}`),
+    ...input.exams.map((e) => `${examLabel.get(e.id)}: ${e.name}${e.body_site ? ` (${e.body_site})` : ""} — ${examTypeLabel(e.exam_type)}; ${e.due_on ? `reminder, due ${formatDate(e.due_on)}` : `requested ${formatDate(e.requested_on)}${e.doctor ? ` by ${e.doctor}` : ""}`}`),
     "",
     "Documents:",
     ...input.documents.map((d) => [

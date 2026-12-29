@@ -3,7 +3,7 @@
 // preventive care (due dates worked out from the records) and booked
 // requested exams.
 
-import { EXAM_GROUPS, EXAM_TYPES } from "./exams";
+import { canReport, EXAM_GROUPS, EXAM_TYPES, isExamType } from "./exams";
 import { normalizeText } from "./names";
 import { addMonths, DUE_SOON_DAYS, type PreventiveItem } from "./preventive";
 import { documentTypeInfo } from "./taxonomy";
@@ -126,6 +126,39 @@ export function completeReminder(reminder: Pick<ExamReminder, "due_on" | "repeat
   return reminder.repeat_months
     ? { last_done_on: doneOn, due_on: addMonths(doneOn, reminder.repeat_months), done: false }
     : { last_done_on: doneOn, due_on: reminder.due_on, done: true };
+}
+
+export interface ReminderTiming {
+  due_on: string;
+  repeat_months: number | null;
+  last_done_on: string | null;
+  /** When the reminder was set. */
+  created_at: string;
+}
+
+/**
+ * Set on or after the day of the result, for a later date: it asks for the
+ * next one ("again in 6 months"), so this result isn't what it waits for.
+ */
+export function isForTheNextOne(reminder: Pick<ReminderTiming, "due_on" | "created_at">, resultDate: string): boolean {
+  return reminder.created_at.slice(0, 10) >= resultDate && reminder.due_on > resultDate;
+}
+
+/**
+ * Whether a document could be what a reminder is waiting for: it reports that
+ * kind of exam (appointments have no result), and was done once the reminder
+ * was due, or up to two months early (less for one that repeats more often).
+ */
+export function canAnswerReminder(
+  reminder: ReminderTiming & { exam_type: string },
+  document: { document_type: string | null; document_date: string | null },
+): boolean {
+  const date = document.document_date;
+  if (!date || !isExamType(reminder.exam_type) || !canReport(document.document_type, reminder.exam_type)) return false;
+  if (reminder.last_done_on && date <= reminder.last_done_on) return false;
+  if (isForTheNextOne(reminder, date)) return false;
+  const early = Math.min(DUE_SOON_DAYS, (reminder.repeat_months ?? 12) * 15);
+  return daysUntil(reminder.due_on, new Date(`${date}T00:00:00Z`)) <= early;
 }
 
 /** "every 6 months", "every year". */
